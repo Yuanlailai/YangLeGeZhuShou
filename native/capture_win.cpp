@@ -3,6 +3,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <cstring>
 
 namespace {
@@ -20,11 +21,45 @@ constexpr wchar_t miniTitle[]=L"\u5c0f\u6e38\u620f"; // 小游戏
 constexpr wchar_t douyinTitle[]=L"\u6296\u97f3"; // 抖音
 constexpr wchar_t douyinClass[]=L"Chrome_WidgetWin_1";
 
-enum class Client { none, named, douyin };
+enum class Client { none, named, douyin, selected };
 DWORD windowPid(HWND h){
     DWORD pid=0;
     if(h)GetWindowThreadProcessId(h,&pid);
     return pid;
+}
+// Only enumerate metadata on request. Titles need not be unique or match
+// the automatic recognizer. A selection binds the HWND and its owner PID.
+struct WindowEntry {
+    int64_t handle;
+    uint32_t pid;
+    int32_t width,height,x,y;
+    wchar_t title[256];
+};
+struct WindowList {
+    WindowEntry* entries;
+    int capacity,count;
+};
+bool selectable(HWND h,DWORD pid){
+    if(!pid || pid==GetCurrentProcessId() || h==GetShellWindow() ||
+       !IsWindowVisible(h) || IsIconic(h) || GetAncestor(h,GA_ROOT)!=h ||
+       (GetWindowLongPtrW(h,GWL_EXSTYLE)&(WS_EX_TOOLWINDOW|WS_EX_NOACTIVATE)))return false;
+    DWORD cloaked=0;
+    return FAILED(DwmGetWindowAttribute(h,DWMWA_CLOAKED,&cloaked,sizeof(cloaked))) || !cloaked;
+}
+BOOL CALLBACK collectWindow(HWND h,LPARAM data){
+    auto& list=*reinterpret_cast<WindowList*>(data);
+    const DWORD pid=windowPid(h);
+    RECT r{};
+    POINT pos{};
+    if(!selectable(h,pid) || !GetClientRect(h,&r) || r.right<=0 || r.bottom<=0 ||
+       !ClientToScreen(h,&pos))return TRUE;
+    if(list.count<list.capacity){
+        auto& entry=list.entries[list.count];
+        entry={reinterpret_cast<intptr_t>(h),pid,r.right,r.bottom,pos.x,pos.y,{}};
+        if(!GetWindowTextW(h,entry.title,256))GetClassNameW(h,entry.title,256);
+    }
+    list.count++;
+    return TRUE;
 }
 Client clientType(HWND h){
     if(!h || !IsWindowVisible(h) || IsIconic(h))return Client::none;
@@ -33,7 +68,7 @@ Client clientType(HWND h){
     if(!lstrcmpW(title,target))return Client::named;
     // Douyin draws the game's name inside a generic mini-game window.
     // Verify its host using window metadata only, including a hidden main
-    // window when the client is in the tray. Never capture the main window.
+    // window when the client is in the tray. Never auto-select the main window.
     if(lstrcmpW(title,miniTitle) || !GetClassNameW(h,cls,64) ||
        lstrcmpW(cls,douyinClass))return Client::none;
     const DWORD pid=windowPid(h);
@@ -62,24 +97,45 @@ bool inFocus(HWND game) {
     return active==game || windowPid(active)==GetCurrentProcessId();
 }
 }
-// No hooks or desktop fallback. Pin the client across retries and validation.
-API int32_t tile_capture_bound(uint8_t* out,int32_t capacity,int32_t automatic,int64_t* origin) {
+API int32_t tile_list_windows(WindowEntry* entries,int32_t capacity){
+    if(!entries || capacity<=0)return -1;
     ClientPixels dpi;
-    if(origin)origin[0]=origin[1]=0;
-    HWND win=nullptr;
-    if(int status=findClient(win))return status;
-    const auto type=clientType(win);
+    WindowList list{entries,capacity,0};
+    return EnumWindows(collectWindow,reinterpret_cast<LPARAM>(&list))?list.count:-1;
+}
+
+// The worker can release a closed client's session without enumerating
+// windows or needing a visible, foreground client.
+API uint32_t tile_window_owner(int64_t handle){
+    return windowPid(reinterpret_cast<HWND>(static_cast<intptr_t>(handle)));
+}
+
+// Return the owner observed during capture, including in automatic mode.
+// A later HWND lookup could already refer to a different process.
+API int32_t tile_capture_source(uint8_t* out,int32_t capacity,int32_t automatic,
+                               int64_t* origin,int64_t handle,uint32_t selectedPid) {
+    ClientPixels dpi;
+    if(origin)origin[0]=origin[1]=origin[2]=0;
+    HWND win=reinterpret_cast<HWND>(static_cast<intptr_t>(handle));
+    const bool selected=handle || selectedPid;
+    if(!selected){
+        if(int status=findClient(win))return status;
+    }
     const DWORD pid=windowPid(win);
-    if(!pid || type==Client::none)return -1;
+    if(selected && (!pid || pid!=selectedPid || pid==GetCurrentProcessId()))return -6;
+    const auto type=selected?Client::selected:clientType(win);
+    if(!pid || type==Client::none || (selected && !selectable(win,pid)))return -1;
     if(automatic && !inFocus(win))return -2;
     auto current=[&](){
-        return windowPid(win)==pid && clientType(win)==type && (!automatic || inFocus(win));
+        return windowPid(win)==pid && (selected?selectable(win,pid):clientType(win)==type)
+            && (!automatic || inFocus(win));
     };
     const auto started=GetTickCount64();
     const bool foreground=automatic && GetForegroundWindow()==win;
     RECT r{};
     if(IsHungAppWindow(win)||!GetClientRect(win,&r))return -3;
     int w=r.right,h=r.bottom;
+    if(selected && (w<300 || h<510))return -4;
     if(!out || w<1||h<1||w>8192||h>8192||int64_t(w)*h*4+8>capacity)return -4;
     HDC dc=CreateCompatibleDC(nullptr);
     if(!dc)return -3;
@@ -123,17 +179,31 @@ API int32_t tile_capture_bound(uint8_t* out,int32_t capacity,int32_t automatic,i
     if(prev) SelectObject(dc,prev);
     DeleteObject(img); DeleteDC(dc);
     if(!ok)return current()?-3:-2;
-    // A different game can have the very same host and title. Don't expose
-    // such frames to the planner, templates, or screenshot export.
-    if(type==Client::douyin && !tiles::hasMiniGameLayout(out+8,w,h)){
+    // Manual picks and generic mini-game hosts can display unrelated content.
+    // Keep it out of the planner, templates, and screenshot export.
+    if(type!=Client::named && !tiles::hasMiniGameLayout(out+8,w,h)){
         std::memset(out,0,bytes+8);
         return -5;
     }
     if(origin){
         origin[0]=reinterpret_cast<intptr_t>(win);
         origin[1]=foreground && GetForegroundWindow()==win ? int64_t(started) : 0;
+        origin[2]=pid;
     }
     return 0;
+}
+
+// Older callers reserve only two words for the origin.
+API int32_t tile_capture_window(uint8_t* out,int32_t capacity,int32_t automatic,
+                               int64_t* origin,int64_t handle,uint32_t selectedPid) {
+    int64_t source[3]{};
+    const auto result=tile_capture_source(out,capacity,automatic,source,handle,selectedPid);
+    if(origin){origin[0]=source[0];origin[1]=source[1];}
+    return result;
+}
+
+API int32_t tile_capture_bound(uint8_t* out,int32_t capacity,int32_t automatic,int64_t* origin) {
+    return tile_capture_window(out,capacity,automatic,origin,0,0);
 }
 
 API int32_t tile_capture(uint8_t* out,int32_t capacity,int32_t automatic) {

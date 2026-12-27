@@ -142,12 +142,17 @@ function recommend(input,Session) {
 export function createRunner(Session) {
     const log=new Session.Checkpoint(folder,Session);
     return input=>{
+        log.windowed=!!input.windowed;
+        delete input.windowed;
         const restored=!game && !partial && log.restore(input);
         if(restored)game=restored;
         const result=recommend(input,Session);
         log.record(game,input,result);
         if(restored){
             result.restoredItems={...input.items};
+            // Give the UI worker the verified baseline for further retries.
+            // The conflicting screen itself was never committed.
+            if(result.outOfSync)result.restoredFrame=log.lastVerified;
             if(input.reviveOverride)result.reviveOverride=true;
             if(input.reviveUncertain)result.reviveUncertain=true;
         }

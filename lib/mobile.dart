@@ -41,11 +41,16 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
   if (!b.valid || b.advice.isEmpty || b.advice['intro'] == true) return {};
   final info = b.advice;
   // Leave the entire stack visible and monitored while it slides.
-  if (info['awaitingMove'] == true) return {'settling': true};
+  if (info['awaitingMove'] == true) {
+    return {
+      'settling': true,
+      if (info['outOfSync'] != true) 'payout': true,
+    };
+  }
   final marks = <List<Object>>[];
   String tip = '';
   if (info['outOfSync'] == true) {
-    tip = info['awaitingColor'] == true ? '等待变色结束' : '请回助手核对本局进度';
+    tip = info['awaitingColor'] == true ? '等待变色结束' : '等待自动核对本局进度';
   } else {
     final item = info['item'];
     if (item != null) {

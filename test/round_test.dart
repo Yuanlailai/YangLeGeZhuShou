@@ -175,8 +175,10 @@ void main() {
     expect(round.steps, 0);
     round.accept(board([1], [0, 2, 3]));
     expect(round.steps, 1);
-    round.resume(board([3], [1, 0, 2]));
-    round.accept(board([1, 3], [0, 0, 2]));
+    round.accept(board([3], [1, 0, 2]));
+    expect(round.uncertain, isTrue);
+    round.accept(board([1, 3], [0, 2, 0]));
+    expect(round.uncertain, isFalse);
     expect(round.steps, 2);
     round.reset();
     expect(round.steps, 0);

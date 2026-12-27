@@ -101,11 +101,13 @@ void main() {
           find.text('v$appVersion'), desktop ? findsNothing : findsOneWidget);
       await t.tap(find.text('疑难解答'));
       await t.pumpAndSettle();
-      expect(find.byType(ExpansionTile), findsNWidgets(desktop ? 1 : 2));
+      expect(find.byType(ExpansionTile), findsNWidgets(2));
+      expect(find.textContaining('选错窗口'),
+          desktop ? findsOneWidget : findsNothing);
       expect(find.textContaining('等待游戏画面'),
           desktop ? findsNothing : findsOneWidget);
       for (final (question, answer) in [
-        if (!desktop) ('等待游戏画面', '悬浮窗权限'),
+        if (desktop) ('选错窗口', '自动查找') else ('等待游戏画面', '悬浮窗权限'),
         ('玩到一半', '经典主题'),
       ]) {
         expect(find.textContaining(answer), findsNothing);
@@ -251,6 +253,8 @@ void main() {
     expect(mobileHints(b, 1)['tip'], contains('移出'));
     b.apply({'outOfSync': true, 'index': 1, 'awaitingMove': true});
     expect(mobileHints(b, 3), {'settling': true});
+    b.apply({'awaitingMove': true, 'collected': 10});
+    expect(mobileHints(b, 3), {'settling': true, 'payout': true});
     b.apply({'outOfSync': true});
     expect(mobileHints(b, 3)['marks'], isEmpty);
     expect(mobileHints(b, 3)['tip'], contains('核对'));
@@ -308,6 +312,7 @@ void main() {
         expect(find.text('请确认悬浮窗和屏幕共享权限。'),
             state == 'starting' ? findsOneWidget : findsNothing);
         expect(find.text('打开截图'), findsNothing);
+        expect(find.text('选择窗口'), findsNothing);
         expect(find.text('本局统计'), findsOneWidget);
         expect(find.text('已走 17 步'), findsOneWidget);
         expect(find.text('2/7'), findsNothing);

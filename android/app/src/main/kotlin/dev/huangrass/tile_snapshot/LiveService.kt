@@ -48,7 +48,8 @@ class LiveService : Service() {
     private var reader: ImageReader? = null
     private var layer: HintLayer? = null
     private var controls: FloatingControls? = null
-    private val feedback = LiveFeedback(main,
+    private val feedback = LiveFeedback(
+        { main.postDelayed(it, 3000L) }, { main.removeCallbacks(it) },
         { text, alert -> controls?.setStatus(text, alert) },
         ::warn)
     private var awaitingFrame = false
@@ -72,13 +73,35 @@ class LiveService : Service() {
     private var held: Image? = null
     private var heldId = -1
     private var canExport = false
+    // Keep one accepted game frame for a later overlay or re-scoring error.
+    // Do not send screen pixels to Flutter on the normal hint path.
+    private var accepted: Image? = null
+    private var acceptedId = -1
     private var scanStarted = 0L
     // Finish outstanding channel replies even when finishSession cancels
     // the service's capture callbacks. Otherwise Dart keeps waiting on a scan.
     private val validations = Handler(Looper.getMainLooper())
 
-    private fun releaseFrame() {
-        scanArea = null
+    private fun clearAccepted() {
+        accepted?.close()
+        accepted = null
+        acceptedId = -1
+    }
+
+    fun storedPixels(id: Int): ByteArray? {
+        if (closed || id != acceptedId) return null
+        val image = accepted ?: return null
+        return runCatching { maskedPixels(image) }.getOrNull()
+    }
+
+    private fun releaseFrame(keepMotion: Boolean = false, retain: Boolean = false) {
+        if (!keepMotion) scanArea = null
+        if (retain && canExport && heldId == revision) {
+            clearAccepted()
+            accepted = held
+            acceptedId = heldId
+            held = null
+        }
         canExport = false
         held?.close()
         held = null
@@ -110,6 +133,10 @@ class LiveService : Service() {
         if (!canExport) return ByteArray(0)
         val image = held ?: return null
         if (closed || id != heldId) return null
+        return maskedPixels(image)
+    }
+
+    private fun maskedPixels(image: Image): ByteArray {
         val plane = image.planes[0]
         val src = plane.buffer.duplicate()
         val row = width * 4
@@ -187,7 +214,9 @@ class LiveService : Service() {
             controls = FloatingControls(this, screen.x, screen.y, ::changePause, ::menuClosed, ::saveDiagnostic) { finishSession() }
             width = minOf(900, screen.x)
             height = (screen.y * width.toDouble() / screen.x).roundToInt()
-            val source = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 4)
+            // One retained board, one in-flight scan and a deferred frame
+            // still leave two free slots for acquireLatestImage to drain.
+            val source = ImageReader.newInstance(width, height, PixelFormat.RGBA_8888, 5)
             reader = source
             source.setOnImageAvailableListener({ scheduleRead() }, main)
             display = requireNotNull(projection.createVirtualDisplay("TileHints", width, height,
@@ -286,12 +315,20 @@ class LiveService : Service() {
     }
 
     private fun warn(text: String, cause: String?) {
+        if (closed || paused || inAssistant) return
         val version = revision
-        channel?.invokeMethod("liveWarning", mapOf("text" to text, "cause" to cause), object : Reply() {
+        // Only a timeout on this exact, identified game frame may attach an
+        // image. Never substitute the last board for an empty projection.
+        val pixels = if (cause == null || cause == "overlay") {
+            if (heldId == version && canExport) runCatching { errorPixels(version) }.getOrNull()
+            else storedPixels(version)
+        } else null
+        val details = mapOf("text" to text, "id" to version, "w" to width, "h" to height,
+            "cause" to (cause ?: if (pixels != null) "timeout" else null), "pixels" to pixels)
+        channel?.invokeMethod("liveWarning", details, object : Reply() {
             override fun success(result: Any?) {
                 val diagnostic = result as? Map<*, *> ?: return
                 if (closed || paused || inAssistant || version != revision || layer != null) return
-                // Timeouts have no exportable frame. Discard stale replies.
                 val hints = HintLayer(this@LiveService, width, height, screen.x, screen.y,
                     mapOf("diagnostic" to diagnostic))
                 runCatching { hints.show() }.onSuccess {
@@ -386,6 +423,7 @@ class LiveService : Service() {
                 return
             }
             if (!changed(pixels, plane.rowStride)) return
+            scanArea = null
             revision++
             if (boardSeen && !awaitingDeal) feedback.waiting("等待牌面稳定", "画面持续变化，等待稳定")
             if (layer != null) {
@@ -482,8 +520,23 @@ class LiveService : Service() {
         val observed = board.getJSONArray("observed")
         for (i in 0 until cards.length()) {
             val tile = cards.getJSONArray(i)
-            area.tile(tile.getInt(0), tile.getInt(1), tile.getInt(2),
-                observed.getJSONObject(i).optBoolean("marked"))
+            val card = observed.getJSONObject(i)
+            val x = tile.getInt(0)
+            val y = tile.getInt(1)
+            val size = tile.getInt(2)
+            area.tile(x, y, size, card.optBoolean("marked"))
+            // A slide may only change the exposed strips behind an identical
+            // top. The recognizer reports their offsets in eighths of a tile.
+            val path = card.optJSONObject("stack")?.optJSONArray("path")
+            if (path != null) {
+                for (j in 1 until path.length()) {
+                    val offset = path.getJSONArray(j)
+                    area.tile(x + offset.getInt(0) * size / 8, y + offset.getInt(1) * size / 8, size)
+                }
+            } else card.optJSONObject("rim")?.let { rim ->
+                for (j in 1 until rim.getInt("count"))
+                    area.tile(x + j * rim.getInt("dx") * size / 8, y, size)
+            }
         }
         for (i in cards.length() until observed.length()) {
             val tile = observed.getJSONObject(i)
@@ -547,6 +600,7 @@ class LiveService : Service() {
             return
         }
         if (!json.startsWith("{")) {
+            clearAccepted()
             releaseFrame()
             scanning = false
             // The native filter found no game board. No pixels or other
@@ -573,7 +627,7 @@ class LiveService : Service() {
         // Before the first confirmed layout, or when the controls overlap
         // the board, take a clean frame. A docked tab in the margin can stay.
         if (obstructed || controls?.interacting == true) {
-            releaseFrame()
+            releaseFrame(retain = controls?.interacting != true)
             scanning = false
             if (controls?.interacting == true) {
                 feedback.holdForMenu()
@@ -593,28 +647,41 @@ class LiveService : Service() {
         blankProjection = false
         feedback.waiting(if (json.startsWith("{\"error\":\"\"")) "已识别牌面，正在计算" else "正在核对牌面",
             "未收到评分结果")
-        channel?.invokeMethod("liveBoard", mapOf("id" to version, "json" to json), object : Reply() {
+        channel?.invokeMethod("liveBoard", mapOf("id" to version, "json" to json,
+            "w" to width, "h" to height), object : Reply() {
             override fun success(result: Any?) {
                 if (closed) return
-                releaseFrame()
+                val data = result as? Map<*, *>
+                val settling = data?.get("settling") == true
+                // Error and delayed-pick replies already own their pixels in
+                // Dart. Keep the native image only for a possible later error.
+                val retain = !settling && data?.get("diagnostic") == null && data?.get("intro") != true
+                if (version == revision && !retain) clearAccepted()
+                // Keep only the sample grid while awaiting a pick. Otherwise
+                // walking animals can restart verification and hide its warning.
+                releaseFrame(keepMotion = version == revision && settling, retain = retain)
                 scanning = false
                 if (deferred != null) scheduleRead()
                 if (inAssistant || bank == null) return
-                val data = result as? Map<*, *>
                 if (data == null) {
                     if (version == revision) feedback.waiting("等待重新识别", "未收到评分结果")
                     return
                 }
                 (data["bank"] as? ByteArray)?.let { bank = it }
                 if (version != revision) return
+                // A slow planner may have finished after its timeout banner.
+                if (layer?.diagnostic != null) hide()
                 awaitingDeal = data["intro"] == true
-                val settling = data["settling"] == true
                 inGame = settling || data["marks"] != null
                 showControls()
                 if (closed) return
                 if (settling) {
                     // Only a header after timeout. Keep watching the full stack.
-                    feedback.waiting("等待牌面稳定", "请回助手核对取牌", cause = "move")
+                    if (data["payout"] == true) {
+                        feedback.ready("等待闪电奖励结算")
+                    } else {
+                        feedback.waiting("等待牌面稳定", "核对取牌未恢复，建议在游戏中重开", cause = "move")
+                    }
                     return
                 }
                 if (!inGame) {
@@ -625,7 +692,7 @@ class LiveService : Service() {
                 try {
                     val hints = HintLayer(this@LiveService, width, height, screen.x, screen.y, data, tray)
                     controls?.boardAreas = hints.screenAreas
-                    feedback.waiting("正在显示提示", "悬浮提示未完成绘制")
+                    feedback.waiting("正在显示提示", "悬浮提示未完成绘制", cause = "overlay")
                     hints.onFirstDraw = {
                         if (!closed && layer === hints && version == revision) {
                             if (issue != null) feedback.waiting("正在核对牌面", issue, data["detail"] as? String)
@@ -638,7 +705,7 @@ class LiveService : Service() {
                 } catch (_: Exception) {
                     inGame = false
                     showControls()
-                    if (!closed) feedback.waiting("正在显示提示", "悬浮提示显示失败，请检查权限")
+                    if (!closed) feedback.waiting("正在显示提示", "悬浮提示显示失败，请检查权限", cause = "overlay")
                 }
             }
         })
@@ -649,6 +716,7 @@ class LiveService : Service() {
         closed = true
         controls?.hide()
         controls = null
+        clearAccepted()
         releaseFrame()
         invalidateFrame()
         if (running === this) running = null

@@ -2,13 +2,14 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/services.dart';
+import 'game_window.dart' show windowIsOpen;
 import 'patterns.dart' show ColorLearning;
 import 'policy_runtime.dart';
 import 'session.dart';
 import 'round.dart';
 
-// One worker owns a single game. Neither frame pixels nor image handles are
-// sent to the planner. A queue serializes reset, correction and scoring.
+// A single worker serializes the windows' scores and shared pattern updates.
+// It receives board observations, never the captured pixels.
 class Planner {
   Planner({this.memoryOnly = false});
   final bool memoryOnly;
@@ -52,8 +53,10 @@ class Planner {
   static void _worker(List<Object?> args) {
     final ready = args[0] as SendPort;
     final input = ReceivePort();
-    final play = Play(PolicyRuntime(args[1] as Map<String, String>,
-        args[2] == null ? null : Directory(args[2] as String)));
+    final play = Play(
+        PolicyRuntime(args[1] as Map<String, String>,
+            args[2] == null ? null : Directory(args[2] as String)),
+        isOpen: Platform.isWindows && args[2] != null ? windowIsOpen : null);
     ready.send((input.sendPort, play.bank));
     input.listen((message) {
       if (message == null) {
@@ -69,21 +72,16 @@ class Planner {
       try {
         final b = message[1] as Board?;
         final opts = message[2] as Map;
-        if (b == null) {
-          if (opts['victory'] == true) {
-            final done = play.engine.evaluate({'victory': true});
-            play.reset();
-            reply.send({...done, '_bank': play.bank});
-          } else {
-            play.reset(clearPatterns: opts['clearPatterns'] == true);
-            reply.send(<String, dynamic>{'_bank': play.bank});
-          }
-        } else {
-          reply.send({...play.analyze(b, opts), '_bank': play.bank});
-        }
+        final result = b == null
+            ? play.finish(
+                window: opts['window'] as WindowKey?,
+                victory: opts['victory'] == true,
+                clearPatterns: opts['clearPatterns'] == true)
+            : play.analyze(b, opts);
+        reply.send({...result, '_bank': play.bank});
       } catch (e) {
         final retry = e == 'patterns' || e == 'motion';
-        if (!retry) play.engine.close();
+        if (!retry) play.engine.closeRound();
         reply.send(retry ? e : 'planner');
       }
     });

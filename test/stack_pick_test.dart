@@ -640,7 +640,8 @@ void main() {
       return input;
     }
 
-    void mappedStart(int gap, {bool twin = false, bool measured = false}) {
+    void mappedStart(int gap,
+        {bool twin = false, bool measured = false, Json? opening}) {
       engine.cloudMaps = {
         'date': '2026-12-25',
         'daily': {
@@ -686,9 +687,48 @@ void main() {
           'colors': []
         }
       };
-      final r =
-          engine.evaluate(mappedShot(0, [], twin: twin, measured: measured));
+      final r = engine.evaluate(
+          opening ?? mappedShot(0, [], twin: twin, measured: measured));
       expect(r['cloudMap']?['kind'], 'daily');
+    }
+
+    for (final edge in ['rim', 'stack']) {
+      test('a false $edge on a mapped ordinary tile cannot block a triple', () {
+        // Two real stacks stay still. The third pick leaves an ordinary
+        // site empty despite the apparent stripes alongside it.
+        Json frame(int picks) {
+          final tray = List.filled(picks == 3 ? 0 : picks, 5);
+          final input = mappedShot(0, tray, measured: true);
+          (input['cards'] as List<Json>).replaceRange(0, 3, [
+            tile(120, 120, picks < 1 ? 5 : 9),
+            tile(280, 120, picks < 2 ? 5 : 7),
+            if (picks < 3)
+              {
+                ...tile(440, 120, 5),
+                'blind': true,
+                edge: edge == 'rim'
+                    ? {'count': 3, 'dx': -1, 'confidence': 0.9}
+                    : stack(0)['stack'],
+              },
+          ]);
+          return input;
+        }
+
+        mappedStart(1, opening: frame(0));
+        accepted(frame(1));
+        expect(engine.evaluate(frame(2))['steps'], 2);
+        final cleared = frame(3);
+        final result = engine.evaluate(cleared);
+        expect(result['awaitingMove'], isNot(true));
+        expect(result['outOfSync'], isNot(true));
+        expect(result['steps'], 3);
+        expect(result['cleared'], 3);
+        expect(result['usedItem'], isNull);
+        engine.close();
+        final restored = engine.evaluate(cleared);
+        expect(restored['restoredItems'], isNotNull);
+        expect(restored['steps'], 3);
+      });
     }
 
     test('only one verified blind stack has another tile at its centre', () {

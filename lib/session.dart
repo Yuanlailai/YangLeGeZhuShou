@@ -11,7 +11,8 @@ const items = {'revive': '复活', 'move_out': '移出', 'undo': '撤回', 'shuf
 const modes = {'auto': '自动判断', 'ordinary': '普通', 'gold': '闪电', 'color': '变色'};
 
 class Play {
-  Play(this.engine) {
+  Play(this.engine, {this.isOpen}) {
+    if (isOpen != null) engine.pruneWindows(isOpen!);
     try {
       if (engine.exists(_templateFile)) {
         final file = jsonDecode(engine.read(_templateFile));
@@ -111,43 +112,56 @@ class Play {
   }
 
   final PolicyRuntime engine;
-  final stock = {for (final key in items.keys) key: true};
+  final bool Function(WindowKey)? isOpen;
   Uint8List bank = Uint8List(0);
   final _legacyBolts = <int>{};
-  Map<String, dynamic>? previous;
-  List<int> buttons = [-1, -1, -1];
-  int? undoFace;
-  bool pending = false;
-  bool waitingForSecond = false;
-  String? suggestion;
-  int verifiedSteps = 0;
-  int offset = 0;
-  String? _detected;
-  bool _reviveOverride = false;
-  bool _reviveUncertain = false;
-  final rotating = <int>{};
-  void reset({bool keepProgress = false, bool clearPatterns = false}) {
-    waitingForSecond = false;
-    engine.close();
-    engine.forget('round-v1.json');
-    previous = null;
-    pending = false;
-    undoFace = null;
-    suggestion = null;
-    offset = keepProgress ? verifiedSteps : 0;
-    verifiedSteps = offset;
-    buttons = [-1, -1, -1];
-    if (!keepProgress) {
-      _detected = null;
-      _reviveOverride = false;
-      _reviveUncertain = false;
-      stock.updateAll((_, __) => true);
-      rotating.clear();
+  final _games = <WindowKey, _Game>{};
+  WindowKey _window = defaultWindow;
+  _Game get _game => _games.putIfAbsent(_window, () => _Game(this));
+  Map<String, dynamic>? get previous => _game.previous;
+  int get verifiedSteps => _game.verifiedSteps;
+  bool get waitingForSecond => _game.waitingForSecond;
+
+  // Keep all face IDs shared. No stock, observations or pending actions
+  // may cross the boundary between two actual capture sources.
+  void _select(WindowKey key) {
+    if (_window != key && isOpen != null) {
+      for (final old in _games.keys.toList()) {
+        if (old != defaultWindow && old != key && !isOpen!(old)) {
+          _games.remove(old);
+          engine.forgetWindow(old);
+        }
+      }
     }
+    _window = key;
+    engine.selectWindow(key);
+  }
+
+  Map<String, dynamic> analyze(Board b, Map options) {
+    _select(b.window);
+    return _game.analyze(b, options);
+  }
+
+  Map<String, dynamic> finish(
+      {WindowKey? window, bool victory = false, bool clearPatterns = false}) {
+    if (window != null) _select(window);
+    final result =
+        victory ? engine.evaluate({'victory': true}) : <String, dynamic>{};
+    reset(clearPatterns: clearPatterns);
+    return result;
+  }
+
+  void reset({bool clearPatterns = false}) {
     if (clearPatterns) {
+      _games.clear();
+      engine.close();
+      engine.forgetWindow(defaultWindow);
+      engine.pruneWindows((_) => false);
       _legacyBolts.clear();
       bank = Uint8List(0);
       engine.forget(_templateFile);
+    } else {
+      _game.reset();
     }
   }
 
@@ -241,6 +255,37 @@ class Play {
           .takeBytes()
     );
   }
+}
+
+class _Game {
+  _Game(this.play);
+  final Play play;
+  PolicyRuntime get engine => play.engine;
+  final stock = {for (final key in items.keys) key: true};
+  Map<String, dynamic>? previous;
+  List<int> buttons = [-1, -1, -1];
+  int? undoFace;
+  bool pending = false;
+  bool waitingForSecond = false;
+  String? suggestion;
+  int verifiedSteps = 0;
+  bool _reviveOverride = false;
+  bool _reviveUncertain = false;
+  final rotating = <int>{};
+  void reset() {
+    waitingForSecond = false;
+    engine.forgetWindow(play._window);
+    previous = null;
+    pending = false;
+    undoFace = null;
+    suggestion = null;
+    verifiedSteps = 0;
+    buttons = [-1, -1, -1];
+    _reviveOverride = false;
+    _reviveUncertain = false;
+    stock.updateAll((_, __) => true);
+    rotating.clear();
+  }
 
   static bool near(Map c, Map d, double p) =>
       (c['x'] - d['x']).abs() < p * .14 &&
@@ -252,18 +297,6 @@ class Play {
       result.remove(n);
     }
     return result;
-  }
-
-  // A manual resume can skip the entire revival, including picking all
-  // three reserve tiles back up. Recognize a single pick, undo or triple
-  // without relying on the number of cards left in reserve.
-  static bool _singleTrayChange(List<int> before, List<int> after) {
-    final delta = after.length - before.length;
-    if (delta == 1) return difference(before, after).isEmpty;
-    if (delta == -1) return difference(after, before).isEmpty;
-    if (delta != -2) return false;
-    final removed = difference(before, after);
-    return removed.length == 2 && removed.first == removed.last;
   }
 
   // A real endgame can have a handful of tiles in the middle too. Compare
@@ -289,13 +322,10 @@ class Play {
     if (b.introductory(alreadyWaiting: waitingForSecond) &&
         (waitingForSecond || !_continuingSmallBoard(b))) {
       waitingForSecond = true;
-      return {'intro': true, 'patterns': bank.length ~/ _bytes};
+      return {'intro': true, 'patterns': play.bank.length ~/ patternBytes};
     }
-    final (ids, proposed) = mapFaces(b);
+    final (ids, proposed) = play.mapFaces(b);
     if (options['newRound'] == true) reset();
-    final resuming = options['resume'] == true;
-    final beforeResume = resuming ? previous : null;
-    if (resuming) reset(keepProgress: true);
     // Keep learned sites comparable after a window or DPI change.
     final k = 900 / b.playWidth;
     final pitch = (k * b.pitch).round();
@@ -333,11 +363,10 @@ class Play {
         .map((c) => c['face'] as int)
         .toList();
     final old = previous;
-    final prior = old ?? beforeResume;
-    final oldHand = prior?['tray'] as List<int>? ?? [];
-    final oldVisible = prior == null
+    final oldHand = old?['tray'] as List<int>? ?? [];
+    final oldVisible = old == null
         ? <Map<String, dynamic>>[]
-        : (prior['cards'] as List<Map<String, dynamic>>)
+        : (old['cards'] as List<Map<String, dynamic>>)
             .where((c) => c['parents'].isEmpty as bool)
             .toList();
     final oldReserve = [
@@ -368,16 +397,24 @@ class Play {
     }
     final same = sameHand(hand, oldHand);
     final reserveChanged = !sameHand(reserve, oldReserve);
-    if (prior != null && !same && reserve.length == 3 && reserveChanged) {
+    if (old != null && !same && reserve.length == 3 && reserveChanged) {
       if (oldHand.length >= 3 &&
           sameHand(oldHand.take(3).toList(), reserve) &&
           sameHand(oldHand.skip(3).toList(), hand)) {
         spent.add(oldHand.length == 7 ? 'revive' : 'move_out');
-      } else if (old != null &&
-          hand.length == 4 &&
+      } else if (hand.length == 4 &&
           oldHand.length >= 5 &&
           difference(oldHand, [...hand, ...reserve]).isEmpty) {
         spent.add('revive');
+      }
+      // A restored board has no previous button pixels. The saved inventory
+      // can still contradict a revival while move-out is visibly dimmed.
+      if (spent.contains('revive') &&
+          buttons.first < 0 &&
+          b.buttons.firstOrNull == 0 &&
+          available['move_out'] == true &&
+          correction == null) {
+        spent.add('move_out');
       }
     }
     if (old != null &&
@@ -434,13 +471,7 @@ class Play {
     }
     // On a cold mid-game join the reserve may already have been emptied.
     // A verified checkpoint can replace this conservative estimate.
-    final midGame = prior == null
-        ? hand.isNotEmpty || hasReserve
-        : resuming &&
-            spent.isEmpty &&
-            (oldHand.length == 7 && hand.length < 7 ||
-                reserveChanged && hasReserve ||
-                !same && !_singleTrayChange(oldHand, hand));
+    final midGame = old == null && (hand.isNotEmpty || hasReserve);
     final uncertain = !override &&
         available['revive'] == true &&
         (_reviveUncertain ||
@@ -469,18 +500,30 @@ class Play {
       'pendingShuffle': nextPending,
       'rules': options['rules'] ?? 'auto',
       if (options['returned'] == true) 'returned': true,
-      if (previous == null && _detected != null) 'resumeMode': _detected,
       'colorFaces': colors.toList()..sort(),
     };
     final output = engine.evaluate(input);
+    if (output.remove('restoredFrame') case final Map saved) {
+      // Use only the last accepted observation while the new one is unclear.
+      previous = {
+        ...Map<String, dynamic>.from(saved),
+        'cards': List<Map<String, dynamic>>.from(saved['cards']),
+        'tray': List<int>.from(saved['tray']),
+      };
+      verifiedSteps = output['verifiedSteps'] as int;
+      stock.addAll(Map<String, bool>.from(output['restoredItems']));
+      rotating.addAll(List<int>.from(saved['colorFaces'] ?? const []));
+      _reviveOverride = output['reviveOverride'] == true;
+      _reviveUncertain = output['reviveUncertain'] == true;
+      undoFace = saved['undoFace'] as int?;
+      pending = saved['pendingShuffle'] == true;
+    }
     if (output['outOfSync'] != true) {
       if ((output['recovered'] as int? ?? 0) > 1) {
         nextUndo = null;
         nextPending = false;
       }
-      _detected = output['detected'] as String?;
       if (output['newOpening'] == true) {
-        offset = 0;
         available.updateAll((_, __) => true);
         nextPending = false;
         nextUndo = null;
@@ -515,14 +558,14 @@ class Play {
       undoFace = nextUndo;
       pending = nextPending;
       suggestion = output['item'];
-      verifiedSteps = offset + (output['steps'] as int? ?? 0);
-      _acceptPatterns(proposed, hand, visible);
+      verifiedSteps = output['steps'] as int? ?? 0;
+      play._acceptPatterns(proposed, hand, visible);
     }
     return {
       ...output,
       'verifiedSteps': verifiedSteps,
       'inventory': {...stock},
-      'patterns': bank.length ~/ _bytes,
+      'patterns': play.bank.length ~/ patternBytes,
       'hidden': cards.length - visible.length,
       'blind': visible.where((c) => c['blind'] == true).length,
       if (engine.warning != null) 'storageWarning': engine.warning

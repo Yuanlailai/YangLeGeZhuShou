@@ -10,6 +10,7 @@ export const readdirSync=()=>host('list','').map(name=>({name,isFile:()=>true}))
 export const readFileSync=name=>host('read',name);
 export const statSync=name=>({size:host('size',name)});
 export const existsSync=name=>host('exists',name);
+export const fileHash=name=>existsSync(name)?host('sha256',readFileSync(name)):null;
 export const unlinkSync=name=>staged.delete(name);
 export function writeFileSync(name,data) {
     if(staged.has(name))throw Error('duplicate staged file');

@@ -7,6 +7,7 @@ constexpr UINT hintFrame=WM_APP+1, hintStop=WM_APP+2, hintMotion=WM_APP+3;
 constexpr ULONGLONG maxAge=1100;
 struct HintFrame {
     HWND client;
+    DWORD selectedPid;
     ULONGLONG sampled;
     int w,h;
     const uint8_t* rgba;
@@ -46,7 +47,9 @@ struct HintWindow {
         dst={};
         HWND game=frame.client;
         return game && frame.sampled && GetTickCount64()-frame.sampled<=maxAge &&
-            GetForegroundWindow()==game && clientType(game)!=Client::none &&
+            GetForegroundWindow()==game &&
+            (frame.selectedPid ? windowPid(game)==frame.selectedPid && selectable(game,frame.selectedPid)
+                               : clientType(game)!=Client::none) &&
             GetClientRect(game,&rect) && rect.right==frame.w && rect.bottom==frame.h &&
             ClientToScreen(game,&dst);
     }
@@ -142,7 +145,8 @@ struct HintWindow {
     int present(const HintFrame* f){
         POINT dst{};
         if(!f || !locate(*f,dst) ||
-           (!f->rgba && (f->client!=current.client || f->w!=current.w || f->h!=current.h))){
+           (!f->rgba && (f->client!=current.client || f->selectedPid!=current.selectedPid ||
+                         f->w!=current.w || f->h!=current.h))){
             hide(); current={}; animation={}; return 0;
         }
         if(f->rgba && !draw(*f,dst)){hide();current={};return -1;}
@@ -229,16 +233,20 @@ struct HintWindow {
 } hints;
 }
 
-API int32_t tile_hints(int64_t client,int64_t sampled,int32_t w,int32_t h,const uint8_t* rgba){
+API int32_t tile_hints_window(int64_t client,int64_t sampled,int32_t w,int32_t h,
+                              const uint8_t* rgba,uint32_t selectedPid){
     if(!client){
         if(hints.window)SendMessageW(hints.window,hintFrame,0,0);
         return 0;
     }
     if(w<=0 || h<=0 || w>8192 || h>8192 || int64_t(w)*h>12*1024*1024)return -1;
     if(!hints.start())return -1;
-    HintFrame frame{reinterpret_cast<HWND>(static_cast<intptr_t>(client)),
+    HintFrame frame{reinterpret_cast<HWND>(static_cast<intptr_t>(client)),selectedPid,
                     static_cast<ULONGLONG>(sampled),w,h,rgba};
     return static_cast<int>(SendMessageW(hints.window,hintFrame,0,reinterpret_cast<LPARAM>(&frame)));
+}
+API int32_t tile_hints(int64_t client,int64_t sampled,int32_t w,int32_t h,const uint8_t* rgba){
+    return tile_hints_window(client,sampled,w,h,rgba,0);
 }
 API int32_t tile_hint_motion(int64_t client,int64_t sampled,int32_t x,int32_t y,
         int32_t w,int32_t h,int32_t frames,const uint8_t* rgba,int32_t length){

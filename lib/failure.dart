@@ -13,6 +13,11 @@ class FrameIssue {
   final String title, detail, code, action;
   final ScanResult? sample;
   ScanResult? get frame => sample?.pixels == null ? null : sample;
+  static const _waitNote = '已保留上次确认的进度。请暂停取牌，等助手自动核对。若仍未恢复，建议在游戏中重开一局。';
+  static const _waitAction = '先等自动核对，仍未恢复请在游戏中重开';
+
+  static bool awaitingPick(Board b) =>
+      b.advice['awaitingMove'] == true && b.advice['outOfSync'] == true;
 
   static FrameIssue? fromAdvice(Board b) {
     final a = b.advice;
@@ -30,10 +35,10 @@ class FrameIssue {
             else
               '当前牌面与上一步对不上。',
             if (prior is int) '底槽 $prior → ${b.hand.length} 张。',
-            '进度已保留。'
+            _waitNote,
           ].join(),
           code: 'P01',
-          action: a['awaitingColor'] == true ? '请等变色动画结束' : '核对底槽后，回助手点「接着本局」');
+          action: a['awaitingColor'] == true ? '请等变色动画结束' : _waitAction);
     }
     final warnings = [
       for (final k in ['issue', 'storageWarning', 'checkpointWarning'])
@@ -95,6 +100,8 @@ class FrameIssue {
           code: 'P03', action: '未得到选牌结果，请稍后重试'),
       'overlay' => FrameIssue('无法显示悬浮提示', '已识别牌面，但标记未能显示在游戏上。',
           code: 'H01', action: '请检查悬浮窗权限'),
+      'timeout' => FrameIssue('提示更新超时', '尚未收到这次牌面识别或评分的结果。',
+          code: 'P05', action: '请暂停后继续识别'),
       'grab' => FrameIssue('游戏窗口没有返回画面', '请检查窗口是否被最小化或停止响应。', code: 'C01'),
       'blank' => FrameIssue('采集画面为空', '游戏窗口返回了黑屏或白屏。',
           code: 'C02', action: '请检查游戏窗口是否正常显示'),
@@ -104,8 +111,14 @@ class FrameIssue {
       'noFrame' => FrameIssue('尚未收到共享画面', '请停止共享，再重新授权共享整个屏幕。',
           code: 'C01', action: '请重新授权共享整个屏幕'),
       'move' => FrameIssue(
-          '还不能确定取走了哪张牌', '已确认的步数和道具记录已保留。确认牌面稳定后，点「接着本局」从当前牌面继续评分。',
-          code: 'P04', action: '核对底槽后，回助手点「接着本局」'),
+          '还不能确定取走了哪张牌',
+          [
+            if (b?.advice['previousTrayCount'] case final int prior)
+              '底槽 $prior → ${b!.hand.length} 张。',
+            _waitNote
+          ].join(),
+          code: 'P04',
+          action: _waitAction),
       _ => FrameIssue('牌面识别失败', '识别模块未返回有效结果，请检查程序文件。', action: '请重新启动助手'),
     };
   }

@@ -37,7 +37,7 @@ function oneStep(dx,dy,dir) {
 // A replacement on a blind stack slides one eighth of a tile. Compare
 // against stationary board tiles so a small shift of the capture cannot
 // look like a pick. The last exposed tile may have lost its striped edge.
-function stackMotion(old,now,pitch,contenders=null) {
+function stackMotion(old,now,pitch,contenders=null,transfer=false) {
     const motion=new Map(), drift=new Map(), pairs=[], anchors=[];
     if(!old.some(c=>c.blind) && !now.some(c=>c.blind))return {motion,drift};
     const near=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))<.35*pitch;
@@ -70,7 +70,13 @@ function stackMotion(old,now,pitch,contenders=null) {
         // Several small readings can otherwise swallow a real 1/8 slide.
         // A stripe count alone says nothing about motion at a fixed site.
         const fixed=!ax && !ay && !offset;
-        if(c.blind && next.blind && Math.max(ax,ay,offset)<tolerance &&
+        // A verified tray-only transfer may obscure the stripes. Require
+        // both measurements to be shorter than the shortest legal slide.
+        if(transfer && (c.blind!==next.blind || depth!==left) &&
+           Math.max(ax,ay,offset)<1/8-.045){
+            drift.set(next,c);
+            motion.set(c,'drift');
+        }else if(c.blind && next.blind && Math.max(ax,ay,offset)<tolerance &&
            (fixed || Math.abs(lost)<=1) && (ax || ay || lost)){
             drift.set(next,c);
             motion.set(c,still?'still':'drift');
@@ -132,7 +138,8 @@ function steadyStacks(change,input,drift) {
         const j=frame.index[i], prior=drift.get(input.cards[j]);
         if(!prior)return c;
         const site={x:prior.x,y:prior.y};
-        if(depthOf(prior)!=null && depthOf(prior)!==depthOf(c)){
+        if(prior.blind!==c.blind || (depthOf(prior)!=null && depthOf(prior)!==depthOf(c))){
+            site.blind=prior.blind;
             site.stack=prior.stack;
             site.rim=prior.rim;
         }
@@ -294,7 +301,7 @@ export class HintSession {
         if (same(tray,input.tray)) {
             const item=input.spent?.includes('shuffle') ? 'shuffle' : null;
             if(item)return {frame:this.project(input,null,item),item};
-            const {motion,drift}=stackMotion(old,now,pitch);
+            const {motion,drift}=stackMotion(old,now,pitch,null,this.frame.transfer);
             const states=[...motion.values()];
             if(drift.size && !input.spent?.length && !states.includes('moving')){
                 const frame=this.project(input);
@@ -339,12 +346,27 @@ export class HintSession {
             return {frame:this.project(input,null,'undo'),item:'undo'};
         }
         const moved=transfer(tray,input);
-        if (moved) return {frame:this.project(input,null,moved),item:moved};
+        if (moved) {
+            // Only the tray and reserve changed. A small stack offset during
+            // the transfer must not shorten the next real slide.
+            const frame=this.project(input,null,moved);
+            if(!frame)return null;
+            const {motion,drift}=stackMotion(old,now,pitch,null,true);
+            if([...motion.values()].includes('moving')){
+                this.awaitingMove=true;
+                return null;
+            }
+            // A repeat of this raw capture must still match on restart.
+            if(drift.size)frame.transfer=true;
+            return steadyStacks({frame,item:moved},input,drift);
+        }
         if (tray.length>=7) return null;
         // First constrain by the exact tray order, including triple removal.
         // A vacated board site or a new top face can identify the source
         // without treating any same-symbol stack as a possible slide.
         const choices=[], visible=[];
+        const agreesWithButtons=item=>!input.spent?.length ||
+            (item && input.spent.length===1 && input.spent[0]===item);
         for (const [index,value] of previous.cards.entries()) {
             if (value.parents.length) continue;
             const hand=insert(tray,value.face);
@@ -352,12 +374,16 @@ export class HintSession {
             if (!item && !same(hand,input.tray)) continue;
             const choice={card:{index,value},hand,item};
             choices.push(choice);
-            if(item || input.spent?.length || input.confirmPick!=null)continue;
+            // A revival can hide the seventh pick. The exact split above
+            // still identifies a missing board tile. A covered reserve
+            // column, however, cannot prove that its old top was picked.
+            if(input.confirmPick!=null || !agreesWithButtons(item) ||
+                (item && (value.reserve || value.blind)))continue;
             const next=now.find(n=>value.reserve ?
                 n.reserve && Math.round(n.x/pitch)===Math.round(value.x/pitch) :
                 !n.reserve && Math.max(Math.abs(n.x-value.x),Math.abs(n.y-value.y))<.35*pitch);
             if(next ? next.face===value.face : depthOf(value)>1)continue;
-            const frame=this.project(input,value);
+            const frame=this.project(input,value,item);
             if(frame)visible.push({...choice,frame});
         }
         if(!choices.length)return null;
@@ -381,8 +407,7 @@ export class HintSession {
             // A pick and a transfer can arrive together. transfer() already
             // checked the exact split and all three reserve faces. Require a
             // unique slide and reject contradictory button evidence.
-            const canSlide=!input.spent?.length ||
-                (item && input.spent.length===1 && input.spent[0]===item);
+            const canSlide=agreesWithButtons(item);
             const corrected=shift==='moving' && changing.length===1 && canSlide &&
                 correctedSlide(this.frame,index,now,pitch,pan);
             const slide=corrected || shift==='advanced' && moving.length===1 && canSlide &&
@@ -443,9 +468,9 @@ export class HintSession {
             // the most recent verified reading, never accumulate offsets.
             const reading=!change.card && !change.item ? {...input} : null;
             change.frame.reading=reading;
-            // A confirmed pick can also include an unrelated stack offset.
-            // Replay the raw pick so that offset cannot count again on restart.
-            if(change.card)change.frame.passive=input.cards;
+            // Replay the raw pick or transfer so a simultaneous stack
+            // offset cannot count again on restart.
+            if(!reading)change.frame.passive=input.cards;
             stamp=observationKey({...input,cards:change.stable});
             if(stamp===this.stamp){
                 // A duplicate must not append a second, recentered event
@@ -454,7 +479,7 @@ export class HintSession {
                 this.frame={...this.frame,reading};
                 return {...this.result,usedItem:null,recovered:0};
             }
-            if(!change.card)input.cards=change.stable;
+            if(reading)input.cards=change.stable;
         }
         // Persist that observation only if a verified move actually used it.
         if(change.corrected)this.intermediate=[this.frame.reading];

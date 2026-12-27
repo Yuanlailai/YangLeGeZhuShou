@@ -256,6 +256,136 @@ void main() {
         frame([...surface.skip(6), side(dx)], [4, 5, 6, 7],
             reserve: [1, 2, 3], move: move);
 
+    void matchDaily() {
+      runtime.cloudMaps = {
+        'date': '2026-12-27',
+        'daily': {
+          'mode': 'ordinary',
+          'colors': [],
+          'layout': [
+            for (final c in surface)
+              [c['x'] * 8 / 90, c['y'] * 8 / 90, false, []],
+            for (int i = 0; i < 6; i++)
+              [
+                690 * 8 / 90 + i,
+                950 * 8 / 90,
+                true,
+                if (i == 0) [] else [surface.length + i - 1]
+              ],
+          ]
+        },
+        'world': {'layout': []}
+      };
+    }
+
+    test('after unresolved picks a real redeal starts with a fresh matched map',
+        () {
+      matchDaily();
+      final play = Play(runtime);
+      for (int n = 0; n <= 6; n++) {
+        play.analyze(step(n), {
+          'items': {'shuffle': false}
+        });
+      }
+      final saved = runtime.read('round-v1.json');
+      final pending = play.analyze(revived(0), {});
+      expect(pending['outOfSync'], true);
+      expect(pending['cloudMap']?['kind'], 'daily');
+      expect(pending['inventory']['shuffle'], false);
+      expect(runtime.read('round-v1.json'), saved);
+      final fresh = frame([
+        for (final c in surface) {...c, 'face': c['face'] % 12 + 1},
+        {...side(0), 'face': 8},
+      ], []);
+      final next = play.analyze(fresh, {'returned': true});
+      expect(next['newOpening'], true);
+      expect(next['verifiedSteps'], 0);
+      expect(next['cloudMap']?['kind'], 'daily');
+      expect(next['inventory']['shuffle'], true);
+      expect(jsonDecode(runtime.read('round-v1.json'))['steps'], 0);
+    });
+
+    for (final n in [6, 7]) {
+      test('a transfer at $n keeps the map when stack stripes disappear', () {
+        matchDaily();
+        final play = Play(runtime);
+        for (int i = 0; i <= n; i++) {
+          expect(play.analyze(step(i), {})['verifiedSteps'], i);
+        }
+        Board after(Json stack) =>
+            frame([...surface.skip(n), stack], [for (int i = 4; i <= n; i++) i],
+                reserve: [1, 2, 3], move: n == 6 ? 0 : 1);
+        final checkpoint = runtime.read('round-v1.json');
+        final moving = play.analyze(after(side(11)), {});
+        expect(moving['outOfSync'], true);
+        expect(runtime.read('round-v1.json'), checkpoint);
+        final still = after(tile(7, 695, 950));
+        final used = n == 6 ? 'move_out' : 'revive';
+        expect(play.analyze(still, {})['usedItem'], used);
+        final repeated = play.analyze(still, {});
+        expect(repeated['outOfSync'], isNot(true));
+        expect(repeated['usedItem'], isNull);
+        expect(repeated['verifiedSteps'], n);
+        runtime.close();
+        final restored = Play(runtime).analyze(still, {});
+        expect(restored['cloudMap']?['kind'], 'daily');
+        expect(restored['verifiedSteps'], n);
+        expect(restored['inventory'][used], false);
+      });
+    }
+
+    for (final full in [false, true]) {
+      for (final mapped in [false, true]) {
+        test(
+            'revival keeps the stack origin for the next pick, full=$full mapped=$mapped',
+            () {
+          if (mapped) matchDaily();
+          final play = Play(runtime);
+          for (int n = 0; n <= (full ? 7 : 6); n++) {
+            expect(play.analyze(step(n), {})['verifiedSteps'], n);
+          }
+          // A 7 disappeared from the board. The other 7 is still on its
+          // original stack, measured five pixels off during the transfer.
+          Board after(Json stack, List<int> tray) =>
+              frame([...surface.skip(7), stack], tray, reserve: [1, 2, 3]);
+          final revival = after(side(0)..['x'] = 695, [4, 5, 6, 7]);
+          final r = play.analyze(revival, {});
+          expect(r['outOfSync'], isNot(true));
+          expect(r['usedItem'], 'revive');
+          expect(r['verifiedSteps'], 7);
+          expect(r['inventory']['move_out'], true);
+          expect(r['learning'], true);
+          if (mapped) expect(r['cloudMap']?['kind'], 'daily');
+          final next = after(side(11), [4, 5, 6, 7, 7]);
+          final picked = play.analyze(next, {});
+          expect(picked['outOfSync'], isNot(true));
+          expect(picked['verifiedSteps'], 8);
+          expect(picked['inventory']['revive'], false);
+          runtime.close();
+          final restored = Play(runtime).analyze(next, {});
+          expect(restored['restoredItems'], isNotNull);
+          expect(restored['verifiedSteps'], 8);
+          if (mapped) expect(restored['cloudMap']?['kind'], 'daily');
+        });
+      }
+    }
+
+    test('a missing seventh tile and a real second slide contradict revival',
+        () {
+      final play = Play(runtime);
+      for (int n = 0; n <= 6; n++) {
+        play.analyze(step(n), {});
+      }
+      final saved = runtime.read('round-v1.json');
+      final conflict = frame([...surface.skip(7), side(11)], [4, 5, 6, 7],
+          reserve: [1, 2, 3]);
+      final r = play.analyze(conflict, {});
+      expect(r['outOfSync'], true);
+      expect(r['verifiedSteps'], 6);
+      expect(r['inventory']['revive'], true);
+      expect(runtime.read('round-v1.json'), saved);
+    });
+
     for (final move in [-1, 0, 1]) {
       test('exact move-out after restart preserves first revival, move=$move',
           () {
@@ -305,7 +435,7 @@ void main() {
       });
     }
     test(
-        'resuming after a missed revival with an emptied reserve protects slot seven',
+        'a missed revival with an emptied reserve keeps the last confirmed game',
         () {
       final play = Play(runtime);
       for (int n = 0; n <= 6; n++) {
@@ -316,29 +446,63 @@ void main() {
       }
       // Pick 7, revive, clear all three 1s, then take 2 and 3 from reserve.
       final late = frame(surface.skip(7).toList(), [4, 5, 6, 7, 2, 3]);
-      expect(play.analyze(late, {})['outOfSync'], true);
-      final result = play.analyze(late, {'resume': true});
+      final saved = runtime.read('round-v1.json');
+      final result = play.analyze(late, {});
+      expect(result['outOfSync'], true);
+      expect(result['learning'], true);
       expect(result['inventory']['revive'], true);
       expect(result['index'], isNull);
       expect(result['scoreMode'], isNot('revive'));
       final full = frame(surface.skip(8).toList(), [4, 5, 6, 7, 2, 3, 8]);
       final next = play.analyze(full, {});
-      expect(next['verifiedSteps'], 7);
+      expect(next['outOfSync'], true);
+      expect(next['verifiedSteps'], 6);
       expect(next['item'], isNot('revive'));
-      final corrected = play.analyze(full, {
-        'items': {'revive': true}
-      });
-      expect(corrected['item'], 'revive');
+      expect(runtime.read('round-v1.json'), saved);
     });
-    test('resuming with a single new pick still allows the first revival', () {
+    test('a single verified pick after returning allows the first revival', () {
       final play = Play(runtime);
       for (int i = 0; i <= 5; i++) {
         play.analyze(step(i), {});
       }
-      play.analyze(step(6), {'resume': true});
+      play.analyze(step(6), {'returned': true});
       expect(play.analyze(step(7), {})['item'], 'revive');
     });
     for (final full in [false, true]) {
+      test(
+          'restart cannot turn a conflicting transfer into revival, full=$full',
+          () {
+        matchDaily();
+        final play = Play(runtime);
+        final n = full ? 7 : 6;
+        for (int i = 0; i <= n; i++) {
+          expect(play.analyze(step(i), {})['verifiedSteps'], i);
+        }
+        Board after(int button) =>
+            frame([...surface.skip(7), side(0)], [4, 5, 6, 7],
+                reserve: [1, 2, 3], move: button);
+        final saved = runtime.read('round-v1.json');
+        expect(play.analyze(after(0), {})['outOfSync'], true);
+        runtime.close();
+        final cold = Play(runtime);
+        for (int i = 0; i < 3; i++) {
+          final blocked = cold.analyze(after(0), {});
+          expect(blocked['outOfSync'], true);
+          expect(blocked['verifiedSteps'], n);
+          expect(blocked['cloudMap']?['kind'], 'daily');
+          expect(blocked['index'], isNull);
+          expect(blocked['inventory']['move_out'], true);
+          expect(blocked['inventory']['revive'], true);
+          expect(runtime.read('round-v1.json'), saved);
+        }
+        final confirmed = cold.analyze(after(1), {});
+        expect(confirmed['usedItem'], 'revive');
+        expect(confirmed['verifiedSteps'], 7);
+        expect(confirmed['inventory']['move_out'], true);
+        expect(confirmed['inventory']['revive'], false);
+        expect(confirmed['cloudMap']?['kind'], 'daily');
+      });
+
       test('one transfer cannot spend both items, full=$full', () {
         final play = Play(runtime);
         for (int n = 0; n <= (full ? 7 : 6); n++) {
@@ -418,20 +582,19 @@ void main() {
     Board late(int load, {int move = 1}) =>
         frame(remaining, [4, 5, 6, 7, 13, 14, 15].take(load).toList(),
             reserve: [2, 3], move: move);
-    test(
-        'resume after a full tray clears without a transfer preserves inventory',
-        () {
+    test('a full tray clearing without a transfer preserves inventory', () {
       final play = Play(runtime);
       play.analyze(frame(remaining, [1, 2, 3, 4, 5, 6, 7]), {});
-      final r = play.analyze(frame(remaining, []), {'resume': true});
+      final r = play.analyze(frame(remaining, []), {});
+      expect(r['outOfSync'], true);
       expect(r['inventory']['revive'], true);
     });
-    test('resume with an exact 7 to 4 transfer confirms a revival', () {
+    test('an exact 7 to 4 transfer after returning confirms a revival', () {
       final play = Play(runtime);
       play.analyze(frame(remaining, [1, 2, 3, 4, 5, 6, 7]), {});
       final r = play.analyze(
           frame(remaining, [4, 5, 6, 7], reserve: [1, 2, 3], move: -1),
-          {'resume': true});
+          {'returned': true});
       expect(r['inventory']['revive'], false);
     });
     test('late join resolves an unreadable move-out button when it turns gray',
@@ -444,22 +607,16 @@ void main() {
       expect(r['inventory']['revive'], true);
       expect(r['index'], isNull);
     });
-    for (final resume in [false, true]) {
-      test(
-          'two remaining reserve cards prove revival on late join, resume=$resume',
+    for (final load in [6, 7]) {
+      test('two remaining reserve cards prove revival on late join, load=$load',
           () {
         final play = Play(runtime);
-        if (resume) {
-          play.analyze(frame(remaining, [1, 2, 3, 4, 5, 6, 7]), {});
-          expect(play.analyze(late(5), {})['outOfSync'], true);
-        }
-        final r = play.analyze(late(6), {'resume': resume});
+        final r = play.analyze(late(load), {});
         expect(r['inventory']['revive'], false);
         expect(r['inventory']['move_out'], true);
-        expect(r['item'], 'move_out');
+        if (load == 6) expect(r['item'], 'move_out');
         expect(r['scoreMode'], isNot('revive'));
-        final full = play.analyze(late(7), {'resume': true});
-        expect(full['item'], isNot('revive'));
+        expect(r['item'], isNot('revive'));
       });
     }
     test('an unreadable button cannot fund slot seven or overwrite inventory',
@@ -573,7 +730,8 @@ void main() {
         expect(again['inventory']['move_out'], false);
       });
     }
-    test('resuming the same board after a known move-out keeps first revival',
+    test(
+        'returning to the same board after a known move-out keeps first revival',
         () {
       final play = Play(runtime);
       for (int n = 0; n <= 6; n++) {
@@ -582,7 +740,7 @@ void main() {
       final after = frame([...surface.skip(6), side(0)], [4, 5, 6],
           reserve: [1, 2, 3], move: 0);
       expect(play.analyze(after, {})['usedItem'], 'move_out');
-      play.analyze(after, {'resume': true});
+      play.analyze(after, {'returned': true});
       for (int i = 7; i <= 10; i++) {
         final r = play.analyze(
             frame(

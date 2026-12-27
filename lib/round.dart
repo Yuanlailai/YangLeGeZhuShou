@@ -2,6 +2,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'bindings.dart';
 
+typedef ScanResult = ({Board board, Uint8List? pixels});
+typedef WindowKey = ({int handle, int pid});
+const defaultWindow = (handle: 0, pid: 0);
+
 Uint8List _patterns(String hex) {
   final data = Uint8List(hex.length ~/ 2);
   int value(int c) => c <= 57 ? c - 48 : c - 87;
@@ -24,8 +28,13 @@ class Tile {
 }
 
 class Board {
-  Board(Map<String, dynamic> json, {this.client = 0, this.capturedAt = 0})
-      : width = json['w'],
+  Board(Map<String, dynamic> json,
+      {this.client = 0,
+      this.capturedAt = 0,
+      this.selectedPid = 0,
+      int? ownerPid})
+      : ownerPid = ownerPid ?? selectedPid,
+        width = json['w'],
         height = json['h'],
         left = json['left'] ?? 0,
         playWidth = json['playWidth'] ?? json['w'],
@@ -57,9 +66,11 @@ class Board {
     final order = json['order'];
     if (order is List && order.isNotEmpty) _pick = _validPick(order.first);
   }
-  // Only live Windows captures carry a client and a foreground timestamp.
-  // Neither is serialized into map memory or diagnostics.
-  final int client, capturedAt;
+  // Live Windows capture metadata stays out of map memory and diagnostics.
+  final int client, capturedAt, selectedPid, ownerPid;
+  // Selection mode may change without changing the game. Two windows of
+  // the same mini-game process may also have identical titles and sizes.
+  WindowKey get window => (handle: client, pid: ownerPid);
   final int width, height, trayY, pitch;
   final int left, playWidth, trayWidth, failedSlot, found, filled;
   final bool limited, offBoard;
@@ -303,7 +314,8 @@ class Board {
     // refresh even when it still describes the same game position.
     if (!valid ||
         !other.valid ||
-        client != other.client ||
+        window != other.window ||
+        selectedPid != other.selectedPid ||
         width != other.width ||
         height != other.height ||
         left != other.left ||
@@ -454,13 +466,6 @@ class Round {
     } else {
       note = '变化无法核对，保留已确认步数';
     }
-  }
-
-  // Explicitly continue from the visible position without inventing history.
-  void resume(Board frame) {
-    if (!frame.valid) return;
-    _last = frame;
-    note = '已从当前牌面接续';
   }
 
   bool get uncertain => note.startsWith('变化无法');

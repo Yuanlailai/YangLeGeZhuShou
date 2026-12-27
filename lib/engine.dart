@@ -6,21 +6,25 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'round.dart';
 import 'frame_stability.dart';
+import 'game_window.dart';
 import 'bindings.dart';
+
+export 'round.dart' show ScanResult;
 
 const maxInput = 24 * 1024 * 1024;
 const _limit = 48 * 1024 * 1024;
+const _originBytes = 3 * 8;
 final _scan = tileLibrary.lookupFunction<
     Pointer<Uint8> Function(
         Pointer<Uint8>, Int32, Int32, Pointer<Uint8>, Int32),
     Pointer<Uint8> Function(
         Pointer<Uint8>, int, int, Pointer<Uint8>, int)>('tile_scan_known');
 final _capture = tileLibrary.lookupFunction<
-    Int32 Function(Pointer<Uint8>, Int32, Int32, Pointer<Int64>),
-    int Function(
-        Pointer<Uint8>, int, int, Pointer<Int64>)>('tile_capture_bound');
+    Int32 Function(Pointer<Uint8>, Int32, Int32, Pointer<Int64>, Int64, Uint32),
+    int Function(Pointer<Uint8>, int, int, Pointer<Int64>, int,
+        int)>('tile_capture_source');
 Board _read(Pointer<Uint8> input, int w, int h, Uint8List? bank,
-    {Pointer<Int64>? origin}) {
+    {Pointer<Int64>? origin, int selectedPid = 0}) {
   Pointer<Uint8> refs = nullptr;
   final Pointer<Uint8> json;
   try {
@@ -41,7 +45,11 @@ Board _read(Pointer<Uint8> input, int w, int h, Uint8List? bank,
     if (n == 262144) throw 'scan';
     final data = jsonDecode(utf8.decode(json.asTypedList(n)));
     if (data['patterns'] == null) throw 'scan';
-    return Board(data, client: origin?[0] ?? 0, capturedAt: origin?[1] ?? 0);
+    return Board(data,
+        client: origin?[0] ?? 0,
+        capturedAt: origin?[1] ?? 0,
+        ownerPid: origin?[2],
+        selectedPid: selectedPid);
   } finally {
     releaseBuffer(json);
   }
@@ -58,30 +66,32 @@ Board analyze(Uint8List rgba, int w, int h, [Uint8List? bank]) {
   }
 }
 
-typedef ScanResult = ({Board board, Uint8List? pixels});
-
 Future<ScanResult> capture(bool automatic, Board? last,
-        [Uint8List? bank, FrameStability? savedFailure]) =>
+        [Uint8List? bank, FrameStability? savedFailure, GameWindow? window]) =>
     Isolate.run(() {
       final p = allocateBuffer(_limit);
       try {
-        final origin = (p + (_limit - 16)).cast<Int64>();
-        final code = _capture(p, _limit - 16, automatic ? 1 : 0, origin);
+        final origin = (p + (_limit - _originBytes)).cast<Int64>();
+        final code = _capture(p, _limit - _originBytes, automatic ? 1 : 0,
+            origin, window?.handle ?? 0, window?.pid ?? 0);
         if (code != 0)
           throw const {
                 -1: 'window',
                 -2: 'focus',
                 -3: 'grab',
                 -4: 'size',
-                -5: 'waiting'
+                -5: 'waiting',
+                -6: 'closed'
               }[code] ??
               'grab';
         final w = p.cast<Int32>()[0], h = p.cast<Int32>()[1];
-        if (w < 1 || h < 1 || w * h * 4 + 8 > _limit - 16) throw 'size';
+        if (w < 1 || h < 1 || w * h * 4 + 8 > _limit - _originBytes)
+          throw 'size';
         final data = p + 8;
         Board board;
         try {
-          board = _read(data, w, h, bank, origin: origin);
+          board = _read(data, w, h, bank,
+              origin: origin, selectedPid: window?.pid ?? 0);
         } catch (_) {
           board = Board({
             'w': w,
@@ -90,7 +100,10 @@ Future<ScanResult> capture(bool automatic, Board? last,
             'cards': [],
             'hand': [],
             'error': 'scan'
-          });
+          },
+              client: origin[0],
+              ownerPid: origin[2],
+              selectedPid: window?.pid ?? 0);
         }
         // A persistent failure already has a full-resolution sample in memory.
         final duplicate = savedFailure != null

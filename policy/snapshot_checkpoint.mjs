@@ -1,12 +1,11 @@
-// A single, replaceable local checkpoint for manual snapshots. Store only
+// One replaceable local checkpoint per capture source. Store only
 // observations that the session accepted, never pixels or an unverified move.
 import {existsSync,mkdirSync,readFileSync,renameSync,statSync,unlinkSync,writeFileSync} from './storage.mjs';
-import {createHash,randomUUID} from './storage.mjs';
+import {fileHash,randomUUID} from './storage.mjs';
 import {join} from './storage.mjs';
 import {ManualHistory,isOpening} from './screen_learning.mjs';
 
 const maxBytes=12*1024*1024;
-const hash=file=>existsSync(file)?createHash('sha256').update(readFileSync(file)).digest('hex'):null;
 const tops=view=>view.cards.filter(c=>!c.parents.length);
 const same=(a,b)=>a.length===b.length && a.every((x,i)=>x===b[i]);
 
@@ -62,6 +61,7 @@ export class SnapshotCheckpoint {
         this.file=join(folder,'round-v1.json');
         this.Session=Session;
     }
+    get lastVerified() { return this.log.events.at(-1); }
     restore(input) {
         if(!existsSync(this.file) || input.victory || 'layout' in input)return null;
         try {
@@ -77,12 +77,19 @@ export class SnapshotCheckpoint {
             if(!normal && (Math.abs(last.pitch-input.pitch)>4 ||
                tops(input).length<tops(last).length-15 || tops(input).length>tops(last).length+45))return null;
             const current=new ManualHistory(this.folder,events[0]);
-            if(!current.file || hash(current.file)!==log.mapHash)return null;
+            // A second window may have learned more about the same opening.
+            // Replay only our own prior and events, keeping the old write
+            // version so this session cannot replace the newer shared map.
+            if(!current.file)return null;
+            if(this.windowed){
+                if(current.file!==log.mapFile || !Object.hasOwn(log,'mapHash'))return null;
+            }else if(fileHash(current.file)!==log.mapHash)return null;
             // Rebuild from the original opening and its *pre-round* map.
             // During replay a failed match must never change the live map.
             const h=new ManualHistory(this.folder,events[0],log.prior);
             if(!h.file || !!h.original!==!!log.prior)return null;
             h.file=current.file;
+            if(this.windowed)h.sharedHash=log.mapHash;
             h.save=()=>{};
             const game=new this.Session(events[0],h);
             let result;
@@ -125,6 +132,11 @@ export class SnapshotCheckpoint {
             // evidence check is read-only; recommend will apply it exactly once.
             if(!game.bonusEvidence?.(next) && !game.checkSequence(next)){
                 const change=game.transition(next);
+                // A missed move-out followed by a pick can look exactly like
+                // a revival. Keep both signals, as during live observation.
+                if(change?.item==='revive' && log.items.move_out &&
+                   input.items.move_out===false && input.dimmedItems?.includes('move_out'))
+                    next.spent=['move_out','revive'];
                 // A verified split takes priority over a move-out button
                 // that has not darkened yet on the first frame after restart.
                 if(change?.item==='move_out')delete next.inferredRevival;
@@ -172,7 +184,11 @@ export class SnapshotCheckpoint {
             log.items={...input.items};
             if(result.usedItem)log.items[result.usedItem]=false;
             log.steps=game.steps;
-            log.mapHash=hash(game.history.file);
+            if(this.windowed){
+                log.mapFile=game.history.file;
+                if(game.history.sharedHash===undefined)game.history.sharedHash=fileHash(log.mapFile);
+                log.mapHash=game.history.sharedHash;
+            }else log.mapHash=fileHash(game.history.file);
             const data=JSON.stringify(log);
             if(log.events.length>1024 || host('length',data)>maxBytes)throw Error('checkpoint limit');
             mkdirSync(this.folder,{recursive:true});

@@ -47,6 +47,13 @@ export class TemplateRound {
                 if (!dark) bright.delete(slot);
                 seen.add(slot);
                 card={...c,slot,blind:this.slots[slot][2],parents};
+                // Covered neighbours can look like stripes beside a normal
+                // tile. Only a mapped stack can require a sliding replacement.
+                // Keep the raw observation intact for checkpoint replay.
+                if (!card.blind && (card.rim || card.stack)) {
+                    delete card.rim;
+                    delete card.stack;
+                }
             }
             remap[i]=cards.length;
             cards.push(card);

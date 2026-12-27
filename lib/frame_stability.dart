@@ -8,7 +8,9 @@ class FrameStability {
   String? _code;
   int _matching = 0, _quiet = 0;
   Uint8List? _sample;
-  Board? pending;
+  // A later matching frame can confirm the verdict, but it did not
+  // produce it. Keep the original pixels with the deferred advice.
+  ScanResult? pending;
 
   bool get readyForIssue => _quiet >= 4;
   bool get readyForMove => _matching >= 2 && (pending == null || readyForIssue);
@@ -28,7 +30,7 @@ class FrameStability {
     final old = _reference;
     if (b == null || old == null) return b == old;
     if (b.valid || old.valid) return b.sameAs(old);
-    return b.client == old.client &&
+    return b.window == old.window &&
         b.width == old.width &&
         b.height == old.height &&
         b.error == old.error &&

@@ -2,7 +2,7 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:tile_snapshot/engine.dart';
+import 'package:tile_snapshot/diagnostic.dart';
 import 'package:tile_snapshot/failure.dart';
 import 'package:tile_snapshot/frame_stability.dart';
 import 'package:tile_snapshot/main.dart';
@@ -151,7 +151,10 @@ void main() {
     await t.pump();
     await tick(t, 3);
     expect(find.textContaining('第 9 步后未能确认取牌'), findsOneWidget);
-    expect(find.text('接着本局'), findsOneWidget);
+    expect(find.text('接着本局'), findsNothing);
+    expect(find.textContaining('按新局评分'), findsNothing);
+    expect(find.textContaining('在游戏中重开'), findsOneWidget);
+    expect(find.text('保存诊断图'), findsOneWidget);
     await t.tap(find.text('停止提示'));
     await t.pump();
   });
@@ -173,7 +176,7 @@ void main() {
     await tick(t, 5);
     AssistantHome home() => t.widget<AssistantHome>(find.byType(AssistantHome));
     expect(home().issue, isNull);
-    expect(home().recovery, isNull);
+    expect(home().onNewRound, isNull);
     expect(home().notice, contains('等待牌面稳定'));
     expect(home().stats['verifiedSteps'], 42);
     moved = true;
@@ -188,15 +191,27 @@ void main() {
     await t.pump();
   });
 
-  testWidgets('a static ambiguous pick offers resume after three seconds',
+  testWidgets('a static ambiguous pick preserves diagnostics until verified',
       (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(340, 510);
     addTearDown(t.view.reset);
+    Uint8List? original;
+    var verified = false;
     await t.pumpWidget(TileApp(grab: (_, last) async {
+      if (verified) {
+        final next = sample('');
+        next.board.apply({'verifiedSteps': 43, 'index': 0});
+        return next;
+      }
       final f = sample('', noPixels: last != null);
-      f.board.apply(
-          {'outOfSync': true, 'awaitingMove': true, 'verifiedSteps': 42});
+      if (f.pixels != null) original = f.pixels;
+      f.board.apply({
+        'outOfSync': true,
+        'awaitingMove': true,
+        'verifiedSteps': 42,
+        'previousTrayCount': 4
+      });
       return f;
     }));
     await t.tap(find.text('启动提示'));
@@ -205,22 +220,68 @@ void main() {
     await t.pump(const Duration(milliseconds: 2900));
     expect(find.text('接着本局'), findsNothing);
     await t.pump(const Duration(milliseconds: 200));
-    expect(find.text('接着本局').hitTestable(), findsOneWidget);
-    expect(find.text('按新局评分'), findsNothing);
-    expect(find.text('保存异常截图'), findsNothing);
+    expect(find.text('接着本局'), findsNothing);
+    expect(find.textContaining('按新局评分'), findsNothing);
+    expect(find.text('保存异常截图'), findsOneWidget);
+    final issue = t.widget<AssistantHome>(find.byType(AssistantHome)).issue!;
+    expect(issue.code, 'P04');
+    expect(issue.detail, contains('4 → 2'));
+    expect(issue.detail, contains('自动核对'));
+    expect(issue.action, contains('在游戏中重开'));
+    expect(issue.frame!.pixels, same(original));
     expect(
         t
             .widget<AssistantHome>(find.byType(AssistantHome))
             .stats['verifiedSteps'],
         42);
-    await t.tap(find.text('接着本局'));
+    verified = true;
+    await tick(t, 4);
+    expect(
+        t
+            .widget<AssistantHome>(find.byType(AssistantHome))
+            .stats['verifiedSteps'],
+        43);
+    expect(find.text('接着本局'), findsNothing);
+    expect(find.text('保存异常截图'), findsNothing);
+    await t.tap(find.text('停止提示'));
     await t.pump();
+  });
+
+  testWidgets('waiting for a confirmed lightning payout is not a missing pick',
+      (t) async {
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      final f = sample('', noPixels: last != null);
+      f.board.apply({'awaitingMove': true, 'verifiedSteps': 42});
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await tick(t, 12);
+    expect(t.widget<AssistantHome>(find.byType(AssistantHome)).issue, isNull);
+    expect(t.widget<AssistantHome>(find.byType(AssistantHome)).notice,
+        contains('等待闪电奖励结算'));
     expect(find.text('接着本局'), findsNothing);
     await t.tap(find.text('停止提示'));
     await t.pump();
   });
 
-  testWidgets('a deferred recovery cannot outlive a stop or a new session',
+  testWidgets('a genuine late join is still identified', (t) async {
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      final f = sample('');
+      f.board.apply({
+        'learning': false,
+        'verifiedSteps': 184,
+      });
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await tick(t, 2);
+    expect(find.text('接入后 184 步'), findsOneWidget);
+    expect(find.textContaining('中途接入'), findsOneWidget);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+  });
+
+  testWidgets('stop cancels a pending warning but keeps a published report',
       (t) async {
     await t.pumpWidget(TileApp(grab: (_, last) async {
       final f = sample('', noPixels: last != null);
@@ -231,14 +292,92 @@ void main() {
     await tick(t, 5);
     await t.tap(find.text('停止提示'));
     await t.pump();
+    await tick(t, 10);
+    expect(find.text('P04'), findsNothing);
     await t.tap(find.text('启动提示'));
     await tick(t, 7);
-    expect(find.text('接着本局'), findsNothing);
+    expect(find.text('P04'), findsNothing);
     await tick(t, 6);
-    expect(find.text('接着本局'), findsOneWidget);
+    expect(find.text('P04'), findsOneWidget);
+    expect(find.text('接着本局'), findsNothing);
     await t.tap(find.text('停止提示'));
     await t.pump();
+    expect(find.text('P04'), findsOneWidget);
+    expect(find.text('保存诊断图'), findsOneWidget);
+    await t.tap(find.text('启动提示'));
+    await t.pump();
+    expect(find.text('P04'), findsNothing);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
+  });
+
+  for (final code in ['P01', 'P02', 'P04']) {
+    testWidgets('$code PNG keeps the triggering frame through blur and stop',
+        (t) async {
+      var grabs = 0;
+      var away = false;
+      await t.pumpWidget(TileApp(grab: (_, last) async {
+        if (away) throw 'focus';
+        final f = sample('', red: ++grabs, noPixels: last != null);
+        f.board.apply({
+          'verifiedSteps': 69,
+          if (code == 'P02') 'issue': '记录失败' else 'outOfSync': true,
+          if (code == 'P04') 'awaitingMove': true,
+        });
+        return f;
+      }));
+      await t.tap(find.text('启动提示'));
+      await t.pump();
+      await tick(t, 12);
+      final home = t.widget<AssistantHome>(find.byType(AssistantHome));
+      final error = home.issue!;
+      expect(error.code, code);
+      expect(grabs, greaterThan(4));
+      // The second scan was scored. Later captures only confirmed the
+      // result or renewed the overlay, even if they had new pixels.
+      expect(error.frame!.pixels![0], 2);
+      away = true;
+      await tick(t);
+      await t.tap(find.text('停止提示'));
+      await t.pump();
+      final stopped = t.widget<AssistantHome>(find.byType(AssistantHome));
+      expect(stopped.issue, same(error));
+      expect(stopped.onDiagnostic, isNotNull);
+      await t.runAsync(() async {
+        final png =
+            await Diagnostic(stopped.issue!, stopped.stats, 16).encode();
+        final image = await decodeImageFromList(png);
+        try {
+          expect(image.width, 320);
+          expect(image.height, greaterThan(590));
+          expect((await image.toByteData())!.getUint8(0), 2);
+        } finally {
+          image.dispose();
+        }
+      });
+    });
+  }
+
+  testWidgets(
+      'only a possible new opening offers explicit restart confirmation',
+      (t) async {
+    await t.pumpWidget(TileApp(grab: (_, last) async {
+      final f = sample('', noPixels: last != null);
+      f.board.hand.clear();
+      f.board.apply({'outOfSync': true, 'verifiedSteps': 36});
+      return f;
+    }));
+    await t.tap(find.text('启动提示'));
+    await tick(t, 6);
+    expect(find.textContaining('已在游戏中重开'), findsOneWidget);
     expect(find.text('接着本局'), findsNothing);
+    expect(
+        t
+            .widget<AssistantHome>(find.byType(AssistantHome))
+            .stats['verifiedSteps'],
+        36);
+    await t.tap(find.text('停止提示'));
+    await t.pump();
   });
   testWidgets(
       'loss of focus breaks the streak and motion retires a saved error',

@@ -29,14 +29,18 @@ class AssistantHome extends StatelessWidget {
     this.canFinish = false,
     required this.onUpdates,
     this.hasUpdate = false,
-    this.recovery,
+    this.onNewRound,
     this.desktop = false,
+    this.onChooseWindow,
+    this.windowTitle,
     this.issue,
     this.saving = false,
     this.onSave,
     this.onDiagnostic,
   });
   final bool running, starting, hasUpdate, desktop, saving;
+  final VoidCallback? onChooseWindow;
+  final String? windowTitle;
   final String notice;
   final bool showWaitingHelp;
   final String? lastWarning;
@@ -52,7 +56,7 @@ class AssistantHome extends StatelessWidget {
   final int? patternCount;
   final VoidCallback? onReset, onPreview, onChangeSkin;
   final VoidCallback onUpdates;
-  final Widget? recovery;
+  final VoidCallback? onNewRound;
   final FrameIssue? issue;
 
   @override
@@ -233,7 +237,14 @@ class AssistantHome extends StatelessWidget {
             ],
           ]),
         ],
-        if (recovery != null) ...[const SizedBox(height: 7), recovery!],
+        if (onNewRound != null) ...[
+          const SizedBox(height: 7),
+          TextButton(
+            onPressed: onNewRound,
+            style: TextButton.styleFrom(backgroundColor: mint),
+            child: _fit(const Text('已在游戏中重开，按新局评分')),
+          )
+        ],
       ]));
 
   Widget _launcher(BuildContext context, bool compact) {
@@ -293,6 +304,17 @@ class AssistantHome extends StatelessWidget {
                   onPressed: onResume,
                   style: TextButton.styleFrom(foregroundColor: gold),
                   child: const Text('继续识别')),
+            if (desktop && onChooseWindow != null)
+              TextButton.icon(
+                  onPressed: onChooseWindow,
+                  style: TextButton.styleFrom(
+                      foregroundColor: Colors.white,
+                      backgroundColor: const Color(0x22ffffff),
+                      minimumSize: const Size(0, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 10),
+                      tapTargetSize: MaterialTapTargetSize.shrinkWrap),
+                  icon: const Icon(Icons.web_asset_rounded, size: 17),
+                  label: const Text('选择窗口')),
           ]),
           if (helper.isNotEmpty) ...[
             SizedBox(height: compact ? 3 : 8),
@@ -338,11 +360,21 @@ class AssistantHome extends StatelessWidget {
                       style: const TextStyle(
                           fontWeight: FontWeight.w800, fontSize: 17)))),
           SizedBox(height: compact ? 5 : 9),
-          const Center(
-              child: Text('分析牌局，推荐当前最优走法。',
-                  textAlign: TextAlign.center,
-                  style: TextStyle(
-                      fontSize: 13, height: 1.4, color: Color(0xffc2ded3)))),
+          Center(
+              child: Tooltip(
+                  message: windowTitle ?? '',
+                  child: Text(
+                      windowTitle == null
+                          ? '分析牌局，推荐当前最优走法。'
+                          : '已选窗口 · $windowTitle',
+                      maxLines: windowTitle == null ? null : 1,
+                      overflow:
+                          windowTitle == null ? null : TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                          fontSize: 13,
+                          height: 1.4,
+                          color: Color(0xffc2ded3))))),
         ]));
   }
 

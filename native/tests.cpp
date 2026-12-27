@@ -167,7 +167,59 @@ void trayColors() {
             auto noisy=scan(0,255);
             check(noisy.error.empty() && noisy.hand.empty(),"isolated noise in the first wooden slot");
             rect(86,906,2,1,0xa15b1c);
+            rect(78,920,2,2,0x975b10);
+            noisy=scan(0,255);
+            check(noisy.error.empty() && noisy.hand.empty() && noisy.cards.size()==4,
+                  "small colour errors at both the wooden probe and its reference");
+            rect(86,906,9,9,0xa15b1c);
             check(scan(0,255).reason=="rim","keep a nonuniform patch in the wooden slot");
+            frame=emptyTray;
+            rect(86,906,2,1,0x105e62);
+            check(scan(0,255).reason=="rim","a small high contrast mark is not wood noise");
+            frame=emptyTray;
+            rect(75,916,9,9,0xa15b1c);
+            check(scan(0,255).reason=="rim","a patch at the reference point is not noise");
+            frame=emptyTray;
+            rect(46,886,68,68,0x975b35);
+            check(scan(0,255).reason=="rim","a single off-palette brown patch is not a floor");
+            rect(30,880,580,90,0x975b35);
+            check(scan(0,255).error.empty(),"allow the same slight tint across the wooden floor");
+            tile(79,920,74);
+            const auto tinted=scan(0,255);
+            check(tinted.error.empty() && tinted.hand.size()==1 && tinted.cards.size()==4,
+                  "retain cards above a tinted wooden floor");
+            frame=emptyTray;
+        }else{
+            const auto clean=scan(0,255);
+            rect(320,870,1,10,0x6b666b);
+            rect(477,870,2,10,0x212121);
+            check(tiles::serialize(scan(0,255))==tiles::serialize(clean),
+                  "a noisy centre column and a short break must not hide the grey rim");
+            rect(30,970,580,10,0x6b6660);
+            check(tiles::serialize(scan(0,255))==tiles::serialize(clean),
+                  "recover the upper rim even when the lower one is intact");
+            frame=emptyTray;
+            rect(30,870,580,10,0x70676c);
+            tile(79,920,74);
+            const auto tinted=scan(0,255);
+            check(tinted.error.empty() && tinted.hand.size()==1 && tinted.trayY==880 &&
+                  tinted.cards.size()==4,"a shifted grey rim still requires a real tray");
+            tile(239,920,74);
+            check(!scan(0,255).error.empty(),"reject a tray gap after a grey rim retry");
+            frame=emptyTray;
+            rect(310,870,20,10,0x212121);
+            check(scan(0,255).error=="tray","do not bridge a wide break in the grey rim");
+            frame=emptyTray;
+            rect(30,870,580,10,0x70676c);
+            rect(30,880,580,90,0x6ba638);
+            check(scan(0,255).error=="tray","do not pair a weak grey strip with a green floor");
+            frame=emptyTray;
+            rect(30,870,580,10,0x5e5955);
+            check(scan(0,255).error=="tray","a weak grey lip needs a darker floor");
+            frame=emptyTray;
+            rect(30,870,580,10,0x41a78f);
+            rect(30,876,580,4,0x70676c);
+            check(scan(0,255).error=="tray","a thin remnant of a weak rim is insufficient");
             frame=emptyTray;
         }
         for(int held:{0,1}){

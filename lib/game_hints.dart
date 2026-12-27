@@ -10,8 +10,8 @@ import 'preview.dart';
 import 'round.dart';
 
 final _show = tileLibrary.lookupFunction<
-    Int32 Function(Int64, Int64, Int32, Int32, Pointer<Uint8>),
-    int Function(int, int, int, int, Pointer<Uint8>)>('tile_hints');
+    Int32 Function(Int64, Int64, Int32, Int32, Pointer<Uint8>, Uint32),
+    int Function(int, int, int, int, Pointer<Uint8>, int)>('tile_hints_window');
 final _motion = tileLibrary.lookupFunction<
     Int32 Function(
         Int64, Int64, Int32, Int32, Int32, Int32, Int32, Pointer<Uint8>, Int32),
@@ -108,7 +108,7 @@ void _play(Board frame, HintMotion strip) {
 
 typedef HintSink = int Function(Board? frame, Uint8List? rgba);
 int _windows(Board? frame, Uint8List? rgba) {
-  if (frame == null) return _show(0, 0, 0, 0, nullptr);
+  if (frame == null) return _show(0, 0, 0, 0, nullptr, 0);
   Pointer<Uint8> ptr = nullptr;
   try {
     if (rgba != null) {
@@ -117,8 +117,8 @@ int _windows(Board? frame, Uint8List? rgba) {
       ptr = allocateBuffer(rgba.length);
       ptr.asTypedList(rgba.length).setAll(0, rgba);
     }
-    return _show(
-        frame.client, frame.capturedAt, frame.width, frame.height, ptr);
+    return _show(frame.client, frame.capturedAt, frame.width, frame.height, ptr,
+        frame.selectedPid);
   } finally {
     if (ptr != nullptr) releaseBuffer(ptr);
   }
@@ -167,7 +167,7 @@ class GameHints {
       return;
     }
     final epoch = ++_epoch;
-    final key = (frame.client, frame.width, frame.height, report, limit);
+    final key = (frame.window, frame.width, frame.height, report, limit);
     Uint8List? pixels;
     if (_painted != key) {
       final recorder = ui.PictureRecorder();
@@ -194,7 +194,8 @@ class GameHints {
         !board.valid ||
         frame.client == 0 ||
         frame.capturedAt == 0 ||
-        frame.client != board.client ||
+        frame.window != board.window ||
+        frame.selectedPid != board.selectedPid ||
         frame.width != board.width ||
         frame.height != board.height ||
         board.advice['intro'] == true ||

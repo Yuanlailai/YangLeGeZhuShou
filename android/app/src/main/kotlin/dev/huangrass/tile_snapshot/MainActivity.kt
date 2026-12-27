@@ -128,6 +128,10 @@ class MainActivity : FlutterActivity() {
                     if (id == null || live == null) result.success(null)
                     else live.confirmError(id) { result.success(it) }
                 }
+                "storedPixels" -> {
+                    val id = call.arguments as? Int
+                    result.success(id?.let { LiveService.running?.storedPixels(it) })
+                }
                 "saveImage" -> {
                     val bytes = call.argument<ByteArray>("bytes")
                     val name = call.argument<String>("name")

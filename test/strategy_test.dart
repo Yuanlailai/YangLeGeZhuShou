@@ -2168,10 +2168,12 @@ globalThis.advise=message=>{
     final mid = view(remaining, [13, 17, 17, 5, 5, 10]);
     final next = view(remaining.skip(1).toList(), []);
     final bad = view(remaining.where((c) => c['face'] != 1).toList(), []);
-    final spent = {...next, 'spent': ['move_out']};
-    final r = runtime.evaluate({
-      'old': old, 'mid': mid, 'next': next, 'bad': bad, 'spent': spent
-    });
+    final spent = {
+      ...next,
+      'spent': ['move_out']
+    };
+    final r = runtime.evaluate(
+        {'old': old, 'mid': mid, 'next': next, 'bad': bad, 'spent': spent});
     final pending = r['pending'] as Map;
     expect(pending['awaitingMove'], isTrue);
     expect(pending['collected'], 10);
@@ -2262,8 +2264,10 @@ globalThis.advise=message=>{
     }
   }, skip: skip);
 
-  test('resuming an ambiguous stack keeps steps and spent items', () {
-    final play = Play(create());
+  test('an ambiguous stack keeps the verified game until the slide arrives',
+      () {
+    final engine = create();
+    final play = Play(engine);
     final cards = [...exposed, card(180, 980, 6, depth: 4)];
     play.analyze(scan(cards), {
       'items': {'shuffle': false}
@@ -2271,29 +2275,59 @@ globalThis.advise=message=>{
     final rest = cards.skip(1).toList();
     final picked = play.analyze(scan(rest, hand: [2]), {});
     expect(picked['verifiedSteps'], 1);
+    final checkpoint = engine.read('round-v1.json');
     final stuck = scan(rest, hand: [2, 6]);
     final pending = play.analyze(stuck, {});
     expect(pending['awaitingMove'], true);
     expect(pending['verifiedSteps'], 1);
-    final resumed = play.analyze(stuck, {'resume': true});
-    expect(resumed['outOfSync'], isNot(true));
-    expect(resumed['verifiedSteps'], 1);
-    expect(resumed['inventory']['shuffle'], false);
-    expect(play.analyze(stuck, {})['verifiedSteps'], 1);
-    final next = play.analyze(scan(rest.skip(1).toList(), hand: [2, 6, 1]), {});
+    // Even a stale request from the old UI cannot detach a verified game.
+    final retry = play.analyze(stuck, {'resume': true});
+    expect(retry['outOfSync'], true);
+    expect(retry['learning'], true);
+    expect(retry['index'], isNull);
+    expect(retry['verifiedSteps'], 1);
+    expect(engine.read('round-v1.json'), checkpoint);
+    final moved = scan(
+        [...rest.take(rest.length - 1), card(180, 969, 6, depth: 3)],
+        hand: [2, 6]);
+    final next = play.analyze(moved, {});
+    expect(next['outOfSync'], isNot(true));
     expect(next['verifiedSteps'], 2);
     expect(next['inventory']['shuffle'], false);
+    expect(next['learning'], true);
+    engine.close();
+    final restored = Play(engine).analyze(moved, {});
+    expect(restored['verifiedSteps'], 2);
+    expect(restored['inventory']['shuffle'], false);
+    play.reset();
+    expect(engine.exists('round-v1.json'), false);
   }, skip: skip);
 
-  test('continuing a segment keeps its rules but a new opening starts fresh',
-      () {
+  test('an unexplained empty tray cannot relabel a game as an opening', () {
+    final engine = create();
+    final play = Play(engine);
+    play.analyze(scan(exposed), {});
+    play.analyze(scan(exposed.sublist(1), hand: [2]), {});
+    final checkpoint = engine.read('round-v1.json');
+    final empty = scan(exposed.sublist(3));
+    final segment = play.analyze(empty, {});
+    expect(segment['verifiedSteps'], 1);
+    expect(segment['outOfSync'], true);
+    expect(segment['learning'], true);
+    expect(engine.read('round-v1.json'), checkpoint);
+    final fresh = play.analyze(scan(exposed), {'newRound': true});
+    expect(fresh['learning'], true);
+    expect(fresh['verifiedSteps'], 0);
+  }, skip: skip);
+
+  test('temporary uncertainty keeps rules but a new opening starts fresh', () {
     final play = Play(create());
     final changed = [
       {...exposed.first, 'marked': true},
       ...exposed.skip(1)
     ];
     expect(play.analyze(scan(changed), {})['profile'], 'color');
-    expect(play.analyze(scan(exposed), {'resume': true})['profile'], 'color');
+    expect(play.analyze(scan(exposed), {})['profile'], 'color');
     expect(
         play.analyze(scan(exposed), {'newRound': true})['profile'], 'ordinary');
   }, skip: skip);

@@ -5,6 +5,7 @@
 #define NOMINMAX
 #include <windows.h>
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <cstring>
 #include <cstdio>
 #include <cstdint>
@@ -17,6 +18,10 @@
 // Nothing is replaced inside the actual DLL or in the operating system.
 namespace desktopTest {
 static DWORD owner=0;
+// The synthetic game and runner live in one process. During manual selection
+// model a separate assistant process so the game is eligible for the list.
+static DWORD assistant=::GetCurrentProcessId();
+static DWORD GetCurrentProcessId(){return assistant;}
 static HWND GetForegroundWindow() {
     GUITHREADINFO info{};
     info.cbSize=sizeof(info);
@@ -67,7 +72,12 @@ static int test(const wchar_t* path){
     auto animate=reinterpret_cast<decltype(&desktopTest::tile_hint_motion)>(GetProcAddress(library,"tile_hint_motion"));
     auto stop=reinterpret_cast<void(*)()>(GetProcAddress(library,"tile_hints_close"));
     auto compact=reinterpret_cast<int(*)(int)>(GetProcAddress(library,"tile_compact"));
-    CHECK(capture && show && stop && compact && animate);
+    auto windows=reinterpret_cast<decltype(&desktopTest::tile_list_windows)>(GetProcAddress(library,"tile_list_windows"));
+    auto selected=reinterpret_cast<decltype(&desktopTest::tile_capture_window)>(GetProcAddress(library,"tile_capture_window"));
+    auto source=reinterpret_cast<decltype(&desktopTest::tile_capture_source)>(GetProcAddress(library,"tile_capture_source"));
+    auto owner=reinterpret_cast<decltype(&desktopTest::tile_window_owner)>(GetProcAddress(library,"tile_window_owner"));
+    CHECK(capture && show && stop && compact && animate && windows && selected && source && owner &&
+          GetProcAddress(library,"tile_hints_window"));
     WNDCLASSW wc{};
     wc.hInstance=GetModuleHandleW(nullptr);
     wc.lpszClassName=L"TileSnapshotPreview";
@@ -86,7 +96,11 @@ static int test(const wchar_t* path){
     SetForegroundWindow(game);pump(80);
     std::vector<uint8_t> before(4*w*h+8),after(before.size());
     int64_t ref[2]{};
+    int64_t origin[3]{};
     desktopTest::owner=GetCurrentThreadId();
+    CHECK(!source(before.data(),int(before.size()),0,origin,0,0));
+    CHECK(origin[0]==reinterpret_cast<intptr_t>(game) && !origin[1]);
+    CHECK(origin[2]==GetCurrentProcessId() && owner(origin[0])==origin[2]);
     if(!GetForegroundWindow()){
         CHECK(capture(before.data(),int(before.size()),1,ref)==-2);
         CHECK(!capture(before.data(),int(before.size()),0,ref));
@@ -237,7 +251,53 @@ static int test(const wchar_t* path){
     CHECK(!capture(after.data(),int(after.size()),1,ref) && renew(true)==1);
     CHECK(SetWindowTextW(mini,L"Other window"));pump(120);
     CHECK(!IsWindowVisible(layer) && !renew(true));
+    const int64_t picked=reinterpret_cast<intptr_t>(mini);
+    const DWORD pid=GetCurrentProcessId();
+    desktopTest::WindowEntry entries[16]{};
+    const int count=windows(entries,16);
+    CHECK(count>=0);
+    for(int i=0;i<count && i<16;++i)CHECK(entries[i].pid!=pid);
+    CHECK(selected(after.data(),int(after.size()),0,ref,picked,pid)==-6);
+    desktopTest::assistant=pid+1;
+    auto listed=[&](int64_t handle){
+        const int count=desktopTest::tile_list_windows(entries,16);
+        for(int i=0;i<count && i<16;++i)if(entries[i].handle==handle)return i;
+        return -1;
+    };
+    const int index=listed(picked);
+    CHECK(index>=0 && entries[index].pid==pid && entries[index].width==w && entries[index].height==h);
+    CHECK(!lstrcmpW(entries[index].title,L"Other window"));
+    CHECK(listed(reinterpret_cast<intptr_t>(host))==-1);
+    CHECK(listed(reinterpret_cast<intptr_t>(layer))==-1);
+    auto grabPicked=[&](){
+        return desktopTest::tile_capture_window(after.data(),int(after.size()),1,ref,picked,pid);
+    };
+    CHECK(!grabPicked() && ref[0]==picked && ref[1] && after[8]==65);
+    CHECK(!desktopTest::tile_capture_source(after.data(),int(after.size()),1,origin,picked,pid));
+    CHECK(origin[0]==picked && origin[1] && origin[2]==pid && owner(picked)==pid);
+    CHECK(desktopTest::tile_hints_window(picked,ref[1],w,h,marks.data(),pid)==1);
+    CHECK(desktopTest::tile_hints_window(picked,ref[1],w,h,marks.data(),pid+1)==0);
+    CHECK(desktopTest::tile_capture_window(after.data(),int(after.size()),1,ref,picked,pid+1)==-6);
+    CHECK(!ref[0] && !ref[1]);
+    boardVisible=false;
+    CHECK(grabPicked()==-5 && !ref[0] && !ref[1] && !after[8]);
+    boardVisible=true;
+    CHECK(SetWindowTextW(mini,title));
+    CHECK(!grabPicked() && ref[0]==picked);
+    CHECK(desktopTest::tile_hints_window(picked,ref[1],w,h,marks.data(),pid)==1);
+    SetForegroundWindow(game);pump(100);
+    CHECK(grabPicked()==-2 && !IsWindowVisible(FindWindowW(hints,nullptr)));
+    ShowWindow(mini,SW_MINIMIZE);pump(80);
+    CHECK(listed(picked)==-1 && grabPicked()==-1);
+    ShowWindow(mini,SW_RESTORE);SetForegroundWindow(mini);pump(80);
+    CHECK(!grabPicked() && ref[0]==picked);
     DestroyWindow(mini);DestroyWindow(host);
+    CHECK(!owner(picked) && source(after.data(),int(after.size()),0,origin,picked,pid)==-6);
+    CHECK(!origin[0] && !origin[1] && !origin[2]);
+    CHECK(grabPicked()==-6 && !ref[0] && !ref[1]);
+    desktopTest::assistant=pid;
+    if(stop!=desktopTest::tile_hints_close)desktopTest::tile_hints_close();
+    std::puts("PASS window list, pinned custom title, layout check, focus, minimize, restore and lost selection");
     SetForegroundWindow(game);pump(60);
     CHECK(!capture(before.data(),int(before.size()),1,ref));
     std::puts("PASS Douyin host, non-board rejection, overlay alignment, focus switch and title change");

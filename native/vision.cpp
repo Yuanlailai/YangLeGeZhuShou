@@ -10,6 +10,10 @@ namespace tiles {
 namespace {
 using std::min; using std::max;
 struct Color { int r,g,b; };
+int contrast(Color a,Color b){
+    return max({std::abs(a.r-b.r),std::abs(a.g-b.g),std::abs(a.b-b.b)});
+}
+constexpr Color greyLip{107,102,96};
 struct Image {
     const uint8_t* p; int w,h;
     Color get(int x,int y)const{
@@ -59,7 +63,7 @@ bool dark(Color p){
     return std::abs(p.r-147)<=13 && std::abs(p.g-153)<=13 && std::abs(p.b-123)<=13;
 }
 int lip(Color p){
-    if(std::abs(p.r-107)<10 && std::abs(p.g-102)<10 && std::abs(p.b-96)<10) return 1;
+    if(contrast(p,greyLip)<10) return 1;
     if(std::abs(p.r-124)<23 && std::abs(p.g-205)<23 && std::abs(p.b-36)<23) return 2;
     // Screen/video conversion can lift the blue channel on the wooden skin.
     // Keep the long centered rim and the contrast between green and blue.
@@ -67,28 +71,31 @@ int lip(Color p){
        (p.b<=58 || (p.b<=70 && p.g-p.b>=60))) return 3;
     return 0;
 }
+bool greyFloor(Color p){
+    return contrast(p,{85,81,77})<13;
+}
+bool woodFloor(Color p,int margin=0){
+    return p.r>=136-margin && p.r<=168+margin && p.g>=78-margin &&
+           p.g<=111+margin && p.b>=15-margin && p.b<=50+margin;
+}
 bool empty(Color p,bool wood){
     // Brown is also common in icons. Only test this palette below a wooden rim.
-    if(wood)return p.r>=136 && p.r<=168 && p.g>=78 && p.g<=111 && p.b>=15 && p.b<=50;
-    return (std::abs(p.r-85)<13 && std::abs(p.g-81)<13 && std::abs(p.b-77)<13)
+    if(wood)return woodFloor(p);
+    return greyFloor(p)
         || (p.r>=25 && p.r<=150 && p.g>=115 && p.g<=225 && p.b<=65
             && p.g-p.r>=46 && p.g-p.b>=90)
         || (p.r>238 && p.g>210 && p.b>135 && p.b<210);
 }
 // Use the upper rim, not the height of the screenshot. This tolerates
 // different status bars, app controls and horizontal margins.
-template<class Rim>
-Rect findTray(const Image& im,Rim classify) {
+struct RimSpan { int kind,left,right; };
+template<class Measure>
+Rect trayFromRows(const Image& im,double minHeight,Measure measure) {
     int start=-1,kind=0,longest=0;
     for(int y=im.h*56/100;y<im.h*89/100;y++) {
-        int k=classify(im.get(im.w/2,y));
-        int a=im.w/2,b=a;
-        if(k){
-            while(a>0 && classify(im.get(a-1,y))==k)--a;
-            while(b<im.w && classify(im.get(b,y))==k)++b;
-        }
+        const auto [k,a,b]=measure(y);
         if(b-a<.69*im.w || b-a>.98*im.w || std::abs(a+b-im.w)>.06*im.w || k!=kind) {
-            if(start>=0 && y-start>=im.w*.005 && y-start<im.w*.028) {
+            if(start>=0 && y-start>=im.w*minHeight && y-start<im.w*.028) {
                 // Wooden posts shorten the visible lip without narrowing the cells.
                 int width=int(std::round(longest*(kind==3?.987:kind==1?.968:.97)));
                 if(y+width/7 < im.h) return {(im.w-width)/2,y,width,width/7};
@@ -101,6 +108,65 @@ Rect findTray(const Image& im,Rim classify) {
         }
     }
     return {};
+}
+template<class Rim>
+Rect findTray(const Image& im,Rim classify) {
+    return trayFromRows(im,.005,[&](int y){
+        int k=classify(im.get(im.w/2,y));
+        int a=im.w/2,b=a;
+        if(k){
+            while(a>0 && classify(im.get(a-1,y))==k)--a;
+            while(b<im.w && classify(im.get(b,y))==k)++b;
+        }
+        return RimSpan{k,a,b};
+    });
+}
+
+// A few converted pixels can split every row at the same column. Only
+// bridge short holes, and count them against a budget for the entire row.
+Rect noisyGreyTray(const Image& im,int tolerance){
+    const int mid=im.w/2,limit=max(2,im.w/300);
+    // A partial strip just above an animating card is not enough evidence
+    // when the colour or continuity of the strip is already uncertain.
+    return trayFromRows(im,.01,[&](int y){
+        int missing=0;
+        auto edge=[&](int start,int step){
+            int last=start-step,run=0,solid=0;
+            for(int x=start;x>=0 && x<im.w;x+=step){
+                const auto c=im.get(x,y);
+                if(contrast(c,greyLip)<=tolerance &&
+                   max({c.r,c.g,c.b})-min({c.r,c.g,c.b})<=20){
+                    missing+=run;
+                    run=0;
+                    // An isolated grey speck beyond an edge cannot widen a slot.
+                    if(++solid>=3)last=x;
+                }else{
+                    solid=0;
+                    if(++run>limit)break;
+                }
+            }
+            return last;
+        };
+        const int a=edge(mid-1,-1),b=edge(mid,1)+1;
+        return missing<=im.w/80 ? RimSpan{1,a,b} : RimSpan{};
+    });
+}
+
+// Empty slots below a weak grey candidate must have a grey floor, even
+// though the regular slot reader also accepts green and cream backgrounds.
+bool greySlots(const Image& im,Rect tr,int filled){
+    for(int i=filled;i<7;++i){
+        const int x=tr.x+(2*i+1)*tr.w/14,y=tr.y+tr.h/2;
+        int hits=0,darker=0;
+        for(int a:{-1,0,1})for(int b:{-1,0,1}){
+            const int px=x+a*tr.h/4;
+            const auto floor=im.get(px,y+b*tr.h/4),rim=im.get(px,tr.y-2);
+            hits+=greyFloor(floor);
+            darker+=rim.r+rim.g+rim.b>=floor.r+floor.g+floor.b+30;
+        }
+        if(hits<8 || darker<6)return false;
+    }
+    return true;
 }
 
 Rect tray(const Image& im) {
@@ -136,17 +202,36 @@ bool estimateCurve(const Image& im,ToneCurve& curve){
     return true;
 }
 
-// Recheck a nearly uniform wooden slot at higher density. One noisy
-// sample may disagree, but a mark extending to a neighbour is not noise.
-bool isolatedWoodNoise(const Image& im,int x,int y,int s){
-    const auto ref=im.get(x-1,y);
+// Recheck the whole interior, including the space between probes. A
+// single reference pixel may itself be part of a small compression block.
+bool quietWoodFloor(const Image& im,Rect tr,int slot,int x,int y){
+    const int s=tr.h;
+    std::array<int,9> r,g,b;
+    int i=0;
+    for(int j=-1;j<=1;++j)for(int k=-1;k<=1;++k){
+        const auto c=im.get(x+k*s/5,y+j*s/5);
+        r[i]=c.r;g[i]=c.g;b[i]=c.b;++i;
+    }
+    auto median=[](auto& a){std::nth_element(a.begin(),a.begin()+4,a.end());return a[4];};
+    const Color ref{median(r),median(g),median(b)};
+    // A systematic colour shift must repeat in another slot. A single
+    // brown patch outside the normal palette could be an obscured icon.
+    if(!woodFloor(ref)){
+        if(!woodFloor(ref,5))return false;
+        const int otherX=tr.x+(slot==6?11:13)*tr.w/14;
+        int matches=0;
+        for(int j=-1;j<=1;++j)for(int k=-1;k<=1;++k)
+            matches+=contrast(ref,im.get(otherX+k*s/4,y+j*s/4))<=6;
+        if(matches<8)return false;
+    }
+    const int radius=3*s/11+1,side=2*radius+1;
+    const int budget=std::clamp(side*side/200,6,24);
     int outliers=0;
-    for(int j=-3;j<=3;++j)for(int k=-3;k<=3;++k)
-        for(int dy=-1;dy<=1;++dy)for(int dx=-1;dx<=1;++dx){
-            const auto c=im.get(x+k*s/11+dx,y+j*s/11+dy);
-            const int diff=max({std::abs(c.r-ref.r),std::abs(c.g-ref.g),std::abs(c.b-ref.b)});
-            if(diff>20 || ((!empty(c,true) || diff>9) && ++outliers>1))return false;
-        }
+    for(int j=-radius;j<=radius;++j)for(int k=-radius;k<=radius;++k){
+        const auto c=im.get(x+k,y+j);
+        const int diff=contrast(c,ref);
+        if(diff>20 || (diff>9 && ++outliers>budget))return false;
+    }
     return true;
 }
 
@@ -503,9 +588,6 @@ bool boardFeatures(const Image& im,bool hasTray,bool requireLayout){
 // Failure-only probe. Require both a long, centred tray with a repeating
 // slot floor and several square, illustrated faces. Never accept a guessed
 // layout for play or use it to relax hasGameEvidence's privacy check.
-int contrast(Color a,Color b){
-    return max({std::abs(a.r-b.r),std::abs(a.g-b.g),std::abs(a.b-b.b)});
-}
 bool repeatedFloor(const Image& im,Rect tr,bool unknown){
     const auto rim=im.get(im.w/2,tr.y-1);
     const auto reference=im.get(tr.x+tr.w*13/14,tr.y+tr.h/2);
@@ -604,11 +686,12 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
     for(int i=0;i<7;i++){
         int x=tr.x+int((i+.5)*tr.w/7),y=tr.y+tr.h/2,s=tr.h;
         centerSlot(im,x,y,s);
-        int flat=0,rim=0,inner=0,spread=0;
+        int flat=0,rim=0,inner=0,spread=0,warm=0;
         const auto center=im.get(x,y);
         for(int j=-4;j<=4;j++)for(int k=-4;k<=4;k++){
             auto c=im.get(x+k*s/11,y+j*s/11);
             flat+=empty(c,wood);
+            if(wood)warm+=woodFloor(c,5);
             if(std::abs(k)<4 && std::abs(j)<4){
                 inner+=empty(c,wood);
                 spread=max({spread,std::abs(c.r-center.r),std::abs(c.g-center.g),std::abs(c.b-center.b)});
@@ -623,7 +706,7 @@ static Board readBoard(Board b,const Image& im,Rect tr,const uint8_t* bank,int b
         for(auto shape:trayBolts)if(std::abs(shape.x+shape.w/2-x)<.1*s &&
             (rim<3 || std::abs(shape.y+shape.h/2-y)<.15*s) &&
             shape.w>.30*s && shape.w<.52*s && shape.h>.50*s && shape.h<.78*s)bolt=true;
-        if(wood && !rim && !bolt && flat>=70 && inner>=48 && isolatedWoodNoise(im,x,y,s)){
+        if(wood && !rim && !bolt && warm>=70 && quietWoodFloor(im,tr,i,x,y)){
             gap=true;
             continue;
         }
@@ -817,41 +900,53 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
     const Rect tr=tray(im);
     auto original=readBoard(b,im,tr,bank,bytes);
     if(original.error.empty())return original;
-    // Only diagnose after the normal scan and any applicable colour retry
-    // have failed. Never change the original error code or accept new cards.
-    auto diagnose=[&](){
+    // Keep the first failure unless a full retry succeeds. A missed grey
+    // lip can leave the lower edge as the first continuous band instead.
+    auto recoverOrDiagnose=[&](){
+        if(!tr.w || (original.reason=="rim" && !original.filled && lip(im.get(w/2,tr.y-1))==1)){
+            // Prefer the usual edge colours for precise geometry. Widen
+            // the palette only if bridging the missing pixels wasn't enough.
+            Rect grey=noisyGreyTray(im,9);
+            if(!grey.w || (tr.w && grey.y>=tr.y))grey=noisyGreyTray(im,15);
+            const int dy=tr.y-grey.y;
+            if(grey.w && (!tr.w || (std::abs(grey.w-tr.w)<=.08*w &&
+                                   dy>.75*grey.h && dy<1.35*grey.h))){
+                auto recovered=readBoard(b,im,grey,bank,bytes);
+                if(recovered.error.empty() && greySlots(im,grey,int(recovered.hand.size())))return recovered;
+            }
+        }
         original.theme=themeHint(im,tr,original);
         return std::move(original);
     };
-    if(original.error!="tray" && original.reason!="rim")return diagnose();
+    if(original.error!="tray" && original.reason!="rim")return recoverOrDiagnose();
 
     // Retry only a missing tray or an unconfirmed edge. Verify the long
     // centred strip before copying a full frame, including on non-game apps.
     ToneCurve curve;
-    if(!estimateCurve(im,curve))return diagnose();
+    if(!estimateCurve(im,curve))return recoverOrDiagnose();
     auto correctedLip=[&](Color c){
         int kind=lip({curve[c.r],curve[c.g],curve[c.b]});
         return kind==1 || kind==3 ? kind : 0;
     };
     const Rect retry=findTray(im,correctedLip);
-    if(!retry.w)return diagnose();
+    if(!retry.w)return recoverOrDiagnose();
     if(tr.w){
         const int kind=correctedLip(im.get(w/2,retry.y-1));
-        if(lip(im.get(w/2,tr.y-1))!=kind || std::abs(retry.w-tr.w)>.08*w)return diagnose();
+        if(lip(im.get(w/2,tr.y-1))!=kind || std::abs(retry.w-tr.w)>.08*w)return recoverOrDiagnose();
         // On a washed-out grey tray the floor below a held card can look
         // like a second lip. Only move up one slot if no card was read.
         const int dy=tr.y-retry.y;
         const bool floor=kind==1 && !original.filled && dy>.75*retry.h && dy<1.35*retry.h;
-        if(!floor && std::abs(dy)>.02*w)return diagnose();
+        if(!floor && std::abs(dy)>.02*w)return recoverOrDiagnose();
     }
 
     // Use the same colours for occupied slots, board icons and template
     // matching. Keep the caller's pixels and the first failure intact.
-    if(normalized.empty())normalized.assign(im.p,im.p+w*h*4);
-    for(size_t i=0;i<normalized.size();i+=4)for(int k=0;k<3;++k)
-        normalized[i+k]=curve[normalized[i+k]];
-    auto corrected=readBoard(b,{normalized.data(),w,h},retry,bank,bytes);
-    if(!corrected.error.empty() || int(corrected.hand.size())<original.filled)return diagnose();
+    std::vector<uint8_t> adjusted(im.p,im.p+w*h*4);
+    for(size_t i=0;i<adjusted.size();i+=4)for(int k=0;k<3;++k)
+        adjusted[i+k]=curve[adjusted[i+k]];
+    auto corrected=readBoard(b,{adjusted.data(),w,h},retry,bank,bytes);
+    if(!corrected.error.empty() || int(corrected.hand.size())<original.filled)return recoverOrDiagnose();
     return corrected;
 }
 }

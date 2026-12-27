@@ -1,6 +1,6 @@
 import {validPath} from './screen_gold_memory.mjs';
 // One private history per observed opening. Only visible geometry is durable.
-import {createHash,randomUUID} from './storage.mjs';
+import {createHash,fileHash,randomUUID} from './storage.mjs';
 import {mkdirSync,readdirSync,readFileSync,renameSync,writeFileSync} from './storage.mjs';
 import {join} from './storage.mjs';
 import {ScreenRound} from './screen_memory.mjs';
@@ -265,10 +265,15 @@ export class ManualHistory {
     }
 
     save(data) {
+        // Concurrent games merge against different pre-round maps. A stale
+        // writer can still advance its own checkpoint, never roll back a peer.
+        if(this.sharedHash!==undefined && this.sharedHash!==fileHash(this.file))return;
         mkdirSync(this.folder,{recursive:true});
         const temp=this.file+'.'+randomUUID()+'.tmp';
-        writeFileSync(temp,JSON.stringify(data??null),{flag:'wx'});
+        const text=JSON.stringify(data??null);
+        writeFileSync(temp,text,{flag:'wx'});
         renameSync(temp,this.file);
+        if(this.sharedHash!==undefined)this.sharedHash=createHash('sha256').update(text).digest('hex');
         this.issue=null;
     }
     update(previous,current,pick,undo,won,world,revealed=false) {

@@ -37,8 +37,8 @@ fun main() {
     val white = 0xffffff
     val face = 0xc8fff8 // packed RGBA, low byte first
     fun moves(x: Int, y: Int, color: Int = white, area: BoardMotion? = board,
-              ignored: Boolean = false, side: Int = 7): Boolean {
-        val check = MotionCheck(true, area)
+              ignored: Boolean = false, side: Int = 7, settling: Boolean = true): Boolean {
+        val check = MotionCheck(settling, area)
         val first = ((y - 100) / 9) * 100 + x / 9
         for (j in 0 until side) for (i in 0 until side) {
             if (check.changed(first + j * 100 + i, color, grass) { ignored }) return true
@@ -60,6 +60,16 @@ fun main() {
     // A pale icon changing size produces only moderate differences.
     val pale = 0xb8da74
     check(!moves(198, 523, pale, side = 6)) // ordinary face keeps the original threshold
+    // After a repeat pick, retain the board regions but watch even slight
+    // stack motion. The grass between the two stacks can animate indefinitely.
+    check(!moves(600, 500, settling = false))
+    check(moves(600, 500, face, settling = false))
+    check(moves(600, 500, area = null, settling = false))
+    check(moves(600, 500, side = 26, settling = false))
+    check(moves(198, 523, pale, side = 3, settling = false))
+    check(moves(423, 1446, settling = false))
+    check(moves(756, 1603, settling = false))
+    check(!moves(198, 523, ignored = true, settling = false))
     check(moves(423, 523, pale, side = 6))
     check(!moves(423, 523, pale, ignored = true, side = 6))
     check(!moves(423, 523, pale, side = 2))

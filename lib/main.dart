@@ -10,6 +10,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'engine.dart';
 import 'game_hints.dart';
+import 'game_window.dart';
 import 'home.dart';
 import 'mobile.dart';
 import 'pattern_preview.dart';
@@ -20,6 +21,7 @@ import 'planner.dart';
 import 'session.dart';
 import 'updates.dart';
 import 'update_dialog.dart';
+import 'window_picker.dart';
 
 void main() => runApp(const TileApp());
 
@@ -66,16 +68,28 @@ typedef CaptureFrame = Future<ScanResult> Function(bool, Board?);
 typedef SaveFrame = Future<String?> Function(ScanResult frame);
 
 class ReviewPage extends StatefulWidget {
-  const ReviewPage({super.key, required this.grab, this.save, this.cloud});
+  const ReviewPage(
+      {super.key,
+      required this.grab,
+      this.save,
+      this.cloud,
+      this.live,
+      this.loadWindows = listGameWindows,
+      this.planner});
   final CaptureFrame? grab;
   final SaveFrame? save;
   final CloudMaps? cloud;
+  final MethodChannel? live;
+  final Future<List<GameWindow>> Function() loadWindows;
+  final Planner? planner;
   @override
   State<ReviewPage> createState() => _ReviewState();
 }
 
 class _ReviewState extends State<ReviewPage> {
   final _hints = GameHints();
+  GameWindow? _window;
+  WindowKey? _source;
   bool _hasUpdate = false;
   final _updates = UpdateChecker(
       Platform.isAndroid
@@ -120,11 +134,8 @@ class _ReviewState extends State<ReviewPage> {
         _status['outOfSync'] == true ||
         _status['cloudMap'] != null) return;
     await _adjust();
-    if (mounted &&
-        Platform.isAndroid &&
-        _monitor &&
-        _status['cloudMap'] != null) {
-      await images.invokeMethod<void>('refreshOpening');
+    if (mounted && _live != null && _monitor && _status['cloudMap'] != null) {
+      await _live.invokeMethod<void>('refreshOpening');
     }
   }
 
@@ -175,27 +186,33 @@ class _ReviewState extends State<ReviewPage> {
             ));
   }
 
-  final _planner =
+  late final _live = widget.live ?? (Platform.isAndroid ? images : null);
+  late final _planner = widget.planner ??
       Planner(memoryOnly: Platform.environment.containsKey('FLUTTER_TEST'));
   Map<String, bool> _items = {for (final key in items.keys) key: true};
   Map<String, dynamic> _status = {};
-  Board? _board;
+  ScanResult? _position;
+  Board? get _board => _position?.board;
+  int? _liveId;
   final _stability = FrameStability();
   Timer? _timer;
   Timer? _moveWait;
+  FrameIssue? _pendingMove;
   Timer? _gameWait;
   bool get _reviewMove =>
       _monitor && !_mobilePaused && _active && _moveWait?.isActive == false;
   bool _manual = false, _monitor = false, _starting = false, _saving = false;
   bool _mobilePaused = false;
   String? _lastLiveWarning;
-  int _version = 0, _limit = Platform.isAndroid ? 1 : 3;
+  int _version = 0;
+  late int _limit = _live == null ? 3 : 1;
   Completer<void>? _sampling;
   String _notice = '';
   Diagnostic? _report;
   String? _system, _resolution;
   FrameIssue? get _issue => _report?.issue;
   set _issue(FrameIssue? value) {
+    if (identical(value, _issue)) return;
     _report?.elapsed.stop();
     _report = value == null
         ? null
@@ -250,10 +267,19 @@ class _ReviewState extends State<ReviewPage> {
           });
   }
 
+  // A published report owns its frame independently of the timer.
+  // The player may switch back to the assistant or stop before saving.
   void _cancelMoveWait() {
     _moveWait?.cancel();
     _moveWait = null;
-    if (_issue?.code == 'P04') _issue = null;
+    _pendingMove = null;
+  }
+
+  void _retirePosition() {
+    _accepted = false;
+    _liveId = null;
+    final b = _board;
+    if (b != null) _position = (board: b, pixels: null);
   }
 
   // Start on the service event, since Flutter may not paint while the game
@@ -269,24 +295,32 @@ class _ReviewState extends State<ReviewPage> {
     });
   }
 
-  void _accept(Board b, Map<String, dynamic> result) {
+  void _accept(ScanResult frame, {int? liveId}) {
+    final b = frame.board;
+    final result = b.advice;
     // A stationary board may never produce another scan. Give a slide time
-    // to finish, then offer recovery without committing an ambiguous pick.
-    if (result['awaitingMove'] != true ||
-        _board?.client != b.client ||
+    // to finish, then show a diagnostic without changing the verified game.
+    final ambiguous = FrameIssue.awaitingPick(b);
+    if (!ambiguous ||
+        _board?.window != b.window ||
+        _board?.width != b.width ||
+        _board?.height != b.height ||
         _status['verifiedSteps'] != result['verifiedSteps']) {
       _cancelMoveWait();
     }
-    if (result['awaitingMove'] == true) {
+    if (ambiguous) {
+      // Keep only the accepted sample while waiting. A later grab could
+      // already show another board when the user saves the diagnostic.
+      if (_pendingMove?.frame == null) {
+        _pendingMove =
+            FrameIssue.describe('move', b).withPixels(b, frame.pixels);
+      }
       _moveWait ??= Timer(const Duration(seconds: 3), () {
-        if (mounted && _reviewMove)
-          setState(() {
-            _issue =
-                FrameIssue.describe('move', _board).withPixels(_board!, null);
-          });
+        if (mounted && _reviewMove) setState(() => _issue = _pendingMove);
       });
     }
-    _board = b;
+    _position = frame;
+    _liveId = liveId;
     _accepted = true;
     _status = result;
     _betweenBoards = _intro;
@@ -294,6 +328,9 @@ class _ReviewState extends State<ReviewPage> {
     final inventory = result['inventory'];
     if (inventory is Map) _items = Map<String, bool>.from(inventory);
     _notice = '';
+    _issue = _reviewMove
+        ? _pendingMove
+        : FrameIssue.fromAdvice(b)?.withPixels(b, frame.pixels);
   }
 
   Future<void> _adjust([Map<String, dynamic> options = const {}]) async {
@@ -305,26 +342,42 @@ class _ReviewState extends State<ReviewPage> {
         !_active ||
         _intro ||
         options.isNotEmpty && requested != _board) return;
-    final b = _board!;
+    final frame = _position!;
+    final b = frame.board;
+    final id = _liveId;
     final version = _version;
     _hints.clear();
     setState(() => _manual = true);
     try {
       final result = await _plan(b, options);
-      if (mounted && version == _version) {
-        if (b.observed.isNotEmpty) b.apply(result);
-        _accept(b, result);
-        final issue = FrameIssue.fromAdvice(b);
-        _issue = issue?.withPixels(b, _issue?.frame?.pixels);
-      }
+      if (!_current(version)) return;
+      if (b.observed.isNotEmpty) b.apply(result);
+      final needsImage =
+          FrameIssue.awaitingPick(b) || FrameIssue.fromAdvice(b) != null;
+      final original = needsImage ? await _forDiagnostic(frame, id) : frame;
+      if (_current(version)) _accept(original, liveId: id);
     } catch (e) {
-      if (mounted && version == _version) {
-        _issue =
-            FrameIssue.describe(e == 'patterns' ? 'patterns' : 'planner', b);
-        _accepted = false;
-      }
+      if (!_current(version)) return;
+      final original = await _forDiagnostic(frame, id);
+      if (!_current(version)) return;
+      _cancelMoveWait();
+      _issue = FrameIssue.describe(e == 'patterns' ? 'patterns' : 'planner', b)
+          .withPixels(b, original.pixels);
+      _retirePosition();
     } finally {
       if (mounted) setState(() => _manual = false);
+    }
+  }
+
+  // On Android only request a full-size copy for a diagnostic. The service
+  // will return the saved scan with this exact ID or no pixels at all.
+  Future<ScanResult> _forDiagnostic(ScanResult frame, int? id) async {
+    if (frame.pixels != null || id == null) return frame;
+    try {
+      final pixels = await _live?.invokeMethod<Uint8List>('storedPixels', id);
+      return (board: frame.board, pixels: pixels);
+    } on PlatformException {
+      return frame;
     }
   }
 
@@ -337,8 +390,8 @@ class _ReviewState extends State<ReviewPage> {
       if (!testing || widget.cloud != null) _syncMaps();
       if (!testing) _checkAtStartup();
     });
-    if (Platform.isAndroid) {
-      images.setMethodCallHandler((call) async {
+    if (_live != null) {
+      _live.setMethodCallHandler((call) async {
         switch (call.method) {
           case 'liveStarted':
             final device = call.arguments as Map?;
@@ -371,16 +424,30 @@ class _ReviewState extends State<ReviewPage> {
               setState(() {
                 _lastLiveWarning = warning['text'] as String;
                 if (cause == 'move') {
-                  if (_active && _status['awaitingMove'] == true) {
-                    _issue = FrameIssue.describe('move', _board)
-                        .withPixels(_board!, null);
+                  if (_active &&
+                      _liveId == warning['id'] &&
+                      _pendingMove != null) {
+                    _issue = _pendingMove;
                   }
+                } else if (cause == 'overlay' || cause == 'timeout') {
+                  // A failed attempt to display an existing error must not
+                  // replace the original diagnosis and its captured image.
+                  if (_issue != null && cause == 'overlay') return;
+                  final b = _liveId == warning['id'] ? _board : null;
+                  final source = b ?? _captureSize(warning);
+                  _issue = FrameIssue.describe(cause!, source)
+                      .withPixels(source, warning['pixels'] as Uint8List?);
+                  _notice = '';
                 } else if (cause != null) {
+                  _cancelMoveWait();
+                  _retirePosition();
                   _issue = FrameIssue.describe(cause, null);
                   _notice = '';
                 }
               });
-              if (cause != null && (cause != 'move' || _issue?.code == 'P04'))
+              if (cause != null &&
+                  (cause != 'move' ||
+                      _liveId == warning['id'] && _issue?.code == 'P04'))
                 return _report?.banner;
             }
           case 'saveDiagnostic':
@@ -406,17 +473,18 @@ class _ReviewState extends State<ReviewPage> {
     _nextSync?.cancel();
     _hints.close();
     _planner.close();
-    if (Platform.isAndroid) images.setMethodCallHandler(null);
+    _live?.setMethodCallHandler(null);
     super.dispose();
   }
 
   void _startSession() {
     _version++;
+    _cancelMoveWait();
     _lastLiveWarning = null;
     _mobilePaused = false;
     _monitor = true;
     _starting = false;
-    _accepted = false;
+    _retirePosition();
     _stability.reset();
     _issue = null;
     _notice = '等待游戏牌面…';
@@ -425,6 +493,7 @@ class _ReviewState extends State<ReviewPage> {
   void _stopSession([String reason = '']) {
     _version++;
     _cancelMoveWait();
+    _retirePosition();
     _mobilePaused = false;
     _timer?.cancel();
     _hints.close();
@@ -435,9 +504,34 @@ class _ReviewState extends State<ReviewPage> {
     // Retain the last failed frame so the player can stop sharing before saving.
   }
 
+  Future<void> _chooseWindow() async {
+    final choice = await showDialog<WindowChoice>(
+        context: context,
+        builder: (_) =>
+            WindowPicker(current: _window, load: widget.loadWindows));
+    if (!mounted || choice == null || _window == choice.window) return;
+    setState(() {
+      _version++;
+      _window = choice.window;
+      _changeSource();
+      _notice = _monitor ? '等待游戏牌面…' : '';
+    });
+    if (_monitor) _grab();
+  }
+
+  // The planner owns each window's progress. While a different window is
+  // settling, never display the old inventory or let a reset target it.
+  void _changeSource() {
+    _waitForBoard();
+    _source = null;
+    _position = null;
+    _status = {};
+    _items = {for (final key in items.keys) key: true};
+  }
+
   Future<void> _toggle() async {
     if (_starting) return;
-    if (!Platform.isAndroid) {
+    if (_live == null) {
       if (_monitor) {
         setState(() => _stopSession());
       } else {
@@ -450,7 +544,7 @@ class _ReviewState extends State<ReviewPage> {
     }
     try {
       if (_monitor) {
-        await images.invokeMethod('stopLive');
+        await _live.invokeMethod('stopLive');
         return;
       }
       setState(() {
@@ -458,7 +552,7 @@ class _ReviewState extends State<ReviewPage> {
         _notice = '';
       });
       await _planner.templates();
-      if (mounted) await images.invokeMethod('startLive');
+      if (mounted) await _live.invokeMethod('startLive');
     } catch (_) {
       if (mounted)
         setState(() {
@@ -470,17 +564,53 @@ class _ReviewState extends State<ReviewPage> {
 
   Future<void> _resumeLive() async {
     try {
-      await images.invokeMethod('resumeLive');
+      await _live?.invokeMethod('resumeLive');
     } on PlatformException {
       if (mounted) _message('无法继续识别，请停止共享后重新启动。');
     }
   }
 
+  // Native dimensions survive a malformed recognition result. Eligibility
+  // for export is still checked by the service on this exact capture.
+  Board _captureSize(Map packet) => Board({
+        'w': packet['w'] ?? 0,
+        'h': packet['h'] ?? 0,
+        'error': 'scan',
+        'trayY': 0,
+        'cards': [],
+        'hand': []
+      });
+
+  Future<Uint8List?> _errorPixels(int id) async {
+    try {
+      return await _live?.invokeMethod<Uint8List>('errorPixels', id);
+    } on PlatformException {
+      // An unavailable copy can still report text. A null reply from the
+      // service instead means that this scan has been superseded.
+      return Uint8List(0);
+    }
+  }
+
+  Map<String, dynamic> _liveFailure(FrameIssue issue) {
+    _cancelMoveWait();
+    _retirePosition();
+    _issue = issue;
+    _notice = '';
+    return {
+      'marks': const [],
+      'issue': issue.title,
+      'detail': issue.detail,
+      'diagnostic': _report!.banner,
+    };
+  }
+
   Future<Map<String, dynamic>?> _liveFrame(Map packet) async {
     if (!_monitor || _mobilePaused || _manual || _sampling != null) return null;
     final version = _version;
+    final id = packet['id'] as int;
     final done = _sampling = Completer<void>();
     Board? b;
+    Uint8List? pixels;
     try {
       b = Board(jsonDecode(packet['json'] as String));
       FrameIssue? problem;
@@ -490,8 +620,7 @@ class _ReviewState extends State<ReviewPage> {
           // Wait before planning can update the checkpoint or gallery.
           // The service invalidates this exact scan if the animation resumes.
           if (_planner.needsExtraSettle(b, _board)) {
-            final stable =
-                await images.invokeMethod<bool>('boardStable', packet['id']);
+            final stable = await _live?.invokeMethod<bool>('boardStable', id);
             if (!_current(version) || stable != true) return null;
           }
           result = await _plan(b);
@@ -506,29 +635,16 @@ class _ReviewState extends State<ReviewPage> {
         problem = FrameIssue.describe(b.error, b);
       }
       if (!_current(version)) return null;
-      Uint8List? pixels;
-      if (problem != null) {
-        // Android can stop emitting frames on a static screen. The service
-        // waits for quiet and cancels this request if the image changes.
-        try {
-          pixels =
-              await images.invokeMethod<Uint8List>('errorPixels', packet['id']);
-        } on PlatformException {/* The captured image may already be closed. */}
+      if (problem != null || FrameIssue.awaitingPick(b)) {
+        // A static board may never emit another image. Secure the exact
+        // frame before replying, even when the P04 timer is still pending.
+        pixels = await _errorPixels(id);
         if (!_current(version) || pixels == null) return null;
       }
-      if (result != null) _accept(b, result);
-      _issue = problem?.withPixels(b, pixels);
       if (result == null) {
-        _notice = '';
-        _cancelMoveWait();
-        _accepted = false;
-        return {
-          'marks': const [],
-          'issue': problem?.title ?? '牌面识别失败',
-          'detail': problem?.detail,
-          'diagnostic': _report?.banner,
-        };
+        return _liveFailure(problem!.withPixels(b, pixels));
       }
+      _accept((board: b, pixels: pixels), liveId: id);
       final hints = mobileHints(b, _limit);
       return {
         ...hints,
@@ -545,11 +661,12 @@ class _ReviewState extends State<ReviewPage> {
         'bank': await _planner.templates(),
       };
     } catch (_) {
-      if (_current(version)) {
-        _issue = FrameIssue.describe('scan', b);
-        _accepted = false;
-      }
-      return null;
+      if (!_current(version)) return null;
+      pixels ??= await _errorPixels(id);
+      if (!_current(version) || pixels == null) return null;
+      final source = b ?? _captureSize(packet);
+      return _liveFailure(
+          FrameIssue.describe('scan', source).withPixels(source, pixels));
     } finally {
       _sampling = null;
       done.complete();
@@ -562,7 +679,7 @@ class _ReviewState extends State<ReviewPage> {
   void _waitForBoard() {
     _cancelMoveWait();
     _hints.clear();
-    _accepted = false;
+    _retirePosition();
     _stability.reset();
     _betweenBoards = true;
     _issue = null;
@@ -571,7 +688,12 @@ class _ReviewState extends State<ReviewPage> {
 
   String get _messageText {
     if (_notice.isNotEmpty || !_monitor) return _notice;
-    if (_reviewMove) return '请核对刚才的取牌。';
+    if (_reviewMove) return '取牌还未确认，请先不要点牌。';
+    if (_active &&
+        _status['awaitingMove'] == true &&
+        _status['outOfSync'] != true) {
+      return '等待闪电奖励结算，请先不要点牌。';
+    }
     if (_status['awaitingMove'] == true && _active) return '等待牌面稳定，自动核对取牌。';
     if (_status['outOfSync'] == true && _active) return '等待核对上一步';
     if (_issue != null && !_active) return '等待重新识别';
@@ -580,7 +702,7 @@ class _ReviewState extends State<ReviewPage> {
     if (_board!.best == null && _board!.advice['item'] == null) {
       return _board!.advice['risk'] as String? ?? '当前没有安全选择，请核对底槽和道具。';
     }
-    if (Platform.isAndroid) return '正在监测牌面';
+    if (_live != null) return '正在监测牌面';
     return _hints.displayed ? '已在游戏中标记' : '切回游戏后显示标记';
   }
 
@@ -602,12 +724,20 @@ class _ReviewState extends State<ReviewPage> {
       final grab = widget.grab;
       final bank = grab == null ? await _planner.templates() : null;
       if (!_current(version)) return;
-      final saved = _issue?.frame != null && _stability.readyForIssue;
+      var saved = _issue?.frame != null && _stability.readyForIssue;
       final f = sample = grab == null
-          ? await capture(true, previous, bank, saved ? _stability : null)
+          ? await capture(
+              true, previous, bank, saved ? _stability : null, _window)
           : await grab(true, previous);
       if (!_current(version)) return;
       final b = f.board;
+      // Automatic mode can follow a different foreground game without a
+      // picker event. Use the identity returned by this exact capture.
+      if (_source != null && _source != b.window) {
+        _changeSource();
+        saved = false;
+      }
+      _source = b.window;
       if (b.offBoard && b.theme.isEmpty && b.error != 'blank') {
         _waitForBoard();
         return;
@@ -623,7 +753,7 @@ class _ReviewState extends State<ReviewPage> {
       if (!b.valid) throw b.error.isEmpty ? 'board' : b.error;
       if (f.pixels != null) {
         _hints.clear();
-        _accepted = false;
+        _retirePosition();
         _stability.observe('valid', b, f.pixels);
         if (!_stability.readyForMove ||
             (!_stability.readyForAnimation &&
@@ -633,13 +763,13 @@ class _ReviewState extends State<ReviewPage> {
         phase = 'planner';
         // A transient mismatch must not replace the confirmed board or show
         // recovery actions. Reuse its verdict only on the same position.
-        final candidate = _stability.pending ?? b;
+        final candidate = _stability.pending ?? f;
         if (_stability.pending == null) {
           final result = await _plan(b);
           if (!_current(version)) return;
           if (b.observed.isNotEmpty) b.apply(result);
         }
-        final result = candidate.advice;
+        final result = candidate.board.advice;
         final warning = result['issue'];
         if ((result['outOfSync'] == true && result['awaitingMove'] != true ||
                 warning is String && warning.isNotEmpty) &&
@@ -647,10 +777,8 @@ class _ReviewState extends State<ReviewPage> {
           _stability.pending = candidate;
           return _settling();
         }
-        _accept(candidate, result);
-        _issue = _reviewMove
-            ? FrameIssue.describe('move', b).withPixels(b, null)
-            : FrameIssue.fromAdvice(candidate)?.withPixels(b, f.pixels);
+        _stability.pending = null;
+        _accept(candidate);
         if (_issue == null) _stability.reset();
       } else {
         if (!_active) return;
@@ -669,17 +797,26 @@ class _ReviewState extends State<ReviewPage> {
       _notice = _hints.occluded ? '游戏盖住了标记，正在重试。' : '';
     } catch (e) {
       if (!_current(version)) return;
+      // Duplicate captures only carry a fresh window timestamp. The marker
+      // being renewed belongs to the matching accepted observation.
+      if (phase == 'overlay' &&
+          sample != null &&
+          sample.pixels == null &&
+          _board?.sameAs(sample.board) == true) sample = _position;
       _cancelMoveWait();
-      _accepted = false;
+      _retirePosition();
       final code = e is String ? e : phase;
       if (code == 'waiting') {
         _waitForBoard();
+        if (_window != null) _notice = '等待所选窗口显示游戏牌面。';
+      } else if (code == 'closed') {
+        _stopSession('所选窗口已关闭，请重新选择窗口。');
       } else if (code == 'window') {
         _waitForBoard();
-        _notice = '等待游戏窗口，打开后自动继续。';
+        _notice = _window == null ? '等待游戏窗口，打开后自动继续。' : '所选窗口不可见，还原后自动继续。';
       } else if (code == 'focus') {
         _hints.clear();
-        _notice = '已暂停，切回游戏后继续。';
+        _notice = _window == null ? '已暂停，切回游戏后继续。' : '已暂停，切回所选窗口后继续。';
         _stability.reset();
       } else {
         if (phase == 'scan' && (sample != null || code != 'scan')) {
@@ -697,7 +834,7 @@ class _ReviewState extends State<ReviewPage> {
             _issue?.detail != problem.detail ||
             _issue?.sample?.board.width != sample?.board.width ||
             _issue?.sample?.board.height != sample?.board.height ||
-            _issue?.sample?.board.client != sample?.board.client ||
+            _issue?.sample?.board.window != sample?.board.window ||
             _issue?.frame == null &&
                 sample?.pixels != null &&
                 code != 'blank') {
@@ -732,7 +869,10 @@ class _ReviewState extends State<ReviewPage> {
 
   @override
   Widget build(BuildContext context) => AssistantHome(
-        desktop: !Platform.isAndroid,
+        desktop: _live == null,
+        onChooseWindow:
+            Platform.isWindows && _live == null ? _chooseWindow : null,
+        windowTitle: _window?.title,
         running: _monitor,
         starting: _starting,
         notice: _messageText,
@@ -773,79 +913,63 @@ class _ReviewState extends State<ReviewPage> {
         saving: _saving,
         onSave: () => _save(),
         onDiagnostic: _report == null ? null : () => _save(diagnostic: true),
-        recovery: _active &&
+        onNewRound: _active &&
                 _status['outOfSync'] == true &&
-                (_status['awaitingMove'] != true || _reviewMove)
-            ? _recovery()
+                _status['awaitingMove'] != true &&
+                _board!.tiles.length >= 2 &&
+                _board!.hand.isEmpty &&
+                !_board!.observed.any((c) => c['reserve'] == true)
+            ? () => _adjust({'newRound': true})
             : null,
       );
 
-  Widget _recovery() {
-    final b = _board!;
-    final newBoard = !_reviewMove &&
-        b.hand.isEmpty &&
-        !b.observed.any((c) => c['reserve'] == true);
-    return Row(children: [
-      if (newBoard) ...[
-        Expanded(
-            child: _command('按新局评分', () => _adjust({'newRound': true}),
-                primary: true)),
-        const SizedBox(width: 8)
-      ],
-      Expanded(
-          child: _command('接着本局', () => _adjust({'resume': true}),
-              primary: !newBoard))
-    ]);
-  }
-
   Future<void> _reset(
       {bool clearPatterns = false, bool victory = false}) async {
+    final source = _source;
     if (_sampling != null) await _sampling!.future;
-    if (!mounted || _manual) return;
+    if (!mounted || _manual || !clearPatterns && source != _source) return;
+    final frame = _active ? _position : null;
+    final id = _liveId;
     _hints.clear();
     _cancelMoveWait();
-    _version++;
+    final version = ++_version;
     _stability.reset();
     setState(() => _manual = true);
     try {
-      await _planner
-          .send(null, {'clearPatterns': clearPatterns, 'victory': victory});
-      if (!mounted) return;
-      _accepted = false;
+      await _planner.send(null, {
+        'clearPatterns': clearPatterns,
+        'victory': victory,
+        if (source != null) 'window': source,
+      });
+      if (!mounted || version != _version) return;
+      _retirePosition();
       _betweenBoards = false;
       _issue = null;
-      _board = null;
+      _position = null;
       _items = {for (final key in items.keys) key: true};
       _status = {};
       _notice = '';
     } catch (_) {
-      _issue = FrameIssue.describe('planner', null);
+      if (!mounted || version != _version) return;
+      final issue = FrameIssue.describe('planner', frame?.board);
+      final source = frame == null ? null : await _forDiagnostic(frame, id);
+      if (!mounted || version != _version) return;
+      _issue = source == null
+          ? issue
+          : issue.withPixels(source.board, source.pixels);
     } finally {
       if (mounted) setState(() => _manual = false);
     }
   }
 
-  Widget _fit(Widget child) => FittedBox(fit: BoxFit.scaleDown, child: child);
-
-  Widget _command(String text, VoidCallback? call, {bool primary = false}) =>
-      SizedBox(
-          height: 32,
-          child: TextButton(
-              onPressed: call,
-              style: TextButton.styleFrom(
-                  backgroundColor: primary ? green : mint,
-                  foregroundColor: primary ? Colors.white : green,
-                  padding: const EdgeInsets.symmetric(horizontal: 8),
-                  shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(9)),
-                  tapTargetSize: MaterialTapTargetSize.shrinkWrap),
-              child: _fit(Text(text,
-                  style: const TextStyle(
-                      fontSize: 13, fontWeight: FontWeight.w600)))));
   bool get _canFinish =>
-      !_intro && _board?.tiles.length == 1 && _board?.hand.length == 2;
+      !_intro &&
+      _status['outOfSync'] != true &&
+      _board?.tiles.length == 1 &&
+      _board?.hand.length == 2;
 
   Future<void> _resetRound() async {
+    final source = _source;
     if (_canFinish) {
       await _reset(victory: true);
       return;
@@ -864,7 +988,7 @@ class _ReviewState extends State<ReviewPage> {
                     child: const Text('清空本局')),
               ],
             ));
-    if (ok == true && mounted) await _reset();
+    if (ok == true && mounted && source == _source) await _reset();
   }
 
   void _previewPatterns() {
@@ -882,7 +1006,9 @@ class _ReviewState extends State<ReviewPage> {
         context: context,
         builder: (context) => AlertDialog(
                 title: const Text('重新学习图案？'),
-                content: const Text('清除旧图案和本局断点，保留跨局地图记忆。'),
+                content: Text(_live == null
+                    ? '清除旧图案和所有游戏窗口的断点，保留跨局地图记忆。'
+                    : '清除旧图案和本局断点，保留跨局地图记忆。'),
                 actions: [
                   TextButton(
                       onPressed: () => Navigator.pop(context, false),

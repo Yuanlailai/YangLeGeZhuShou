@@ -110,7 +110,7 @@ void main() {
     final mid = scan([small, plain]);
     expect(mid.needsColorSettle(play.bank), isTrue);
     expect(() => play.analyze(mid, {}), throwsA('motion'));
-    expect(() => play.analyze(mid, {'resume': true}), throwsA('motion'));
+    expect(() => play.analyze(mid, {'newRound': true}), throwsA('motion'));
     expect(play.previous, same(previous));
     expect(play.bank, orderedEquals(bank));
     expect(engine.read('round-v1.json'), checkpoint);

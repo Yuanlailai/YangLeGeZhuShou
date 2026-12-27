@@ -114,7 +114,9 @@ internal class MotionCheck(private val settling: Boolean, private val board: Boa
             abs((p ushr 8 and 255) - (q ushr 8 and 255)),
             abs((p ushr 16 and 255) - (q ushr 16 and 255)))
         if (delta <= 32 || ignored()) return false
-        if (settling && board != null && !board.relevant(index, q, p)) {
+        // The same regions remain valid after a scan that needs more evidence
+        // of a pick. Keep the lower movement threshold then, even for pale art.
+        if (board != null && !board.relevant(index, q, p)) {
             // Scene changes and large overlays must still invalidate a scan.
             return ++outside >= 480
         }

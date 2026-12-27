@@ -57,7 +57,7 @@ try {
         if ($LASTEXITCODE) {throw "QuickJS build failed for $unit"}
         $objects+=$obj
     }
-    & $zigPath @flags -shared native/advisor.cpp @objects native/capture_win.cpp native/vision.cpp native/strategy.cpp -luser32 -lgdi32 -lcomdlg32 -o "$target/tiles.dll"
+    & $zigPath @flags -shared native/advisor.cpp @objects native/capture_win.cpp native/vision.cpp native/strategy.cpp -luser32 -lgdi32 -lcomdlg32 -ldwmapi -o "$target/tiles.dll"
     if($LASTEXITCODE){throw 'Native library compile failed'}
     Copy-Item -LiteralPath "$target/tiles.dll" -Destination $dest
     Set-Content -LiteralPath "$target/app_version.h" -Value $versionHeader -Encoding Ascii
