@@ -220,6 +220,8 @@ void customPatterns() {
         check(b.error.empty() && b.cards.size()==30 && b.hand.empty() &&
               b.cards.front().y==249 && b.cards.back().y==699,
               "read all rows on a tall screen without reading header icons");
+        check(b.theme.empty() && tiles::serialize(b).find("\"theme\"")==std::string::npos,
+              "no diagnostic fields on a playable board");
         rect(27,1034,522,10,0xce8a43);
         rect(20,1044,536,88,0xa0692c);
         b=tiles::read(pixels.data(),w,h);
@@ -236,6 +238,26 @@ void customPatterns() {
         rect(27,1034,522,10,0xb0ce72);
         check(tiles::read(pixels.data(),w,h).error=="tray",
               "reject a pale background stripe without green contrast");
+        rect(27,1034,522,10,0x9966cc);
+        b=tiles::read(pixels.data(),w,h);
+        check(b.theme=="rim" && b.error=="tray" && b.cards.empty(),"unfamiliar rim, no actions");
+        rect(27,1034,522,10,0xc2812d);
+        rect(20,1044,536,88,0x694385);
+        b=tiles::read(pixels.data(),w,h);
+        check(b.theme=="floor" && b.error=="slot","repeated unfamiliar slot floor");
+        rect(20,1044,536,88,0x965b1b);
+        for(int y:{249,318,491,560,699})for(int x=115;x<470;x+=69){
+            rect(x-32,y-32,64,64,0xddeeff);
+            rect(x-10,y-20,20,40,0x105e62);
+        }
+        b=tiles::read(pixels.data(),w,h);
+        check(b.theme=="faces" && b.error=="board" && !tiles::hasGameEvidence(pixels.data(),b),
+              "alternate faces cannot grant screenshot access");
+        rect(27,1034,522,10,0x9966cc);
+        b=tiles::read(pixels.data(),w,h);
+        check(b.theme=="rim" && !tiles::hasGameEvidence(pixels.data(),b),"both palettes unknown");
+        rect(0,0,w,1034,0xc5fa89);
+        check(tiles::read(pixels.data(),w,h).theme.empty(),"a strip alone is not a theme");
     }
     const auto tools=customScan(false,false,21);
     check(tools.buttons[0]==1 && tools.buttons[1]==0,"detect available and dim buttons above an inset");

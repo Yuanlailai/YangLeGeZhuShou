@@ -18,7 +18,8 @@ globalThis.advise = message => {
     if(setup){
         const round=new TemplateRound(setup.template,80);
         mode=setup.mode;
-        history={round,original:{cloud:{mode},world:{colors:setup.colors}}};
+        const cloud={mode,lightningAllowance:setup.lightningAllowance};
+        history={round,original:{cloud,world:{colors:setup.colors}}};
         hint=new PlayHint(view,history);
     }else if(bonus){
         hint.frame={view:previous};
@@ -61,7 +62,13 @@ void main(List<String> args) {
           throw StateError('Missing frames for ${game['id']}');
         }
         final setup = {
-          for (final key in ['template', 'mode', 'colors']) key: game[key]
+          for (final key in [
+            'template',
+            'mode',
+            'colors',
+            'lightningAllowance'
+          ])
+            key: game[key]
         };
         final runtime = PolicyRuntime(sources, null);
         try {

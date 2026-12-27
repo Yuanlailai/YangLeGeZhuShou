@@ -4,6 +4,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'bindings.dart';
+import 'diagnostic.dart';
 import 'hint_focus.dart';
 import 'preview.dart';
 import 'round.dart';
@@ -136,7 +137,7 @@ class GameHints {
   final Future<HintMotion?> Function(Board, int)? _buildMotion;
   int _epoch = 0;
   bool _started = false;
-  (Board, int)? _painted;
+  Object? _painted;
   bool _occluded = false;
   bool get occluded => _occluded;
   bool get displayed => _painted != null && !_occluded;
@@ -152,6 +153,40 @@ class GameHints {
     clear();
     if (_started && send == _windows) _stop();
     _started = false;
+  }
+
+  // Most diagnostic frames have no playable cards. Keep the same foreground,
+  // size and freshness checks as a normal hint, including cached renewals.
+  Future<void> showFailure(Board frame, Diagnostic report,
+      {int limit = 1}) async {
+    if (frame.client == 0 ||
+        frame.capturedAt == 0 ||
+        frame.width < 300 ||
+        frame.height < 510) {
+      clear();
+      return;
+    }
+    final epoch = ++_epoch;
+    final key = (frame.client, frame.width, frame.height, report, limit);
+    Uint8List? pixels;
+    if (_painted != key) {
+      final recorder = ui.PictureRecorder();
+      final canvas = ui.Canvas(recorder);
+      final size = ui.Size(frame.width.toDouble(), frame.height.toDouble());
+      final board = report.issue.sample?.board;
+      // Storage warnings can accompany a valid recommendation.
+      if (report.issue.code == 'P02' && board != null && board.valid) {
+        PositionMarks(board, limit).paint(canvas, size);
+      }
+      paintDiagnostic(canvas, size, report);
+      pixels =
+          await _raster(recorder.endRecording(), frame.width, frame.height);
+    }
+    if (epoch != _epoch) return;
+    _started = true;
+    final result = send(frame, pixels);
+    _occluded = result == -2;
+    _painted = result == 1 || _occluded ? key : null;
   }
 
   Future<void> sync(Board board, Board frame, int limit) async {

@@ -6,16 +6,17 @@ import android.os.Handler
 internal class LiveFeedback(
     private val main: Handler,
     private val display: (String, Boolean) -> Unit,
-    private val remember: (String) -> Unit
+    private val remember: (String, String?) -> Unit
 ) {
     private var pending: String? = null
     private var detail: String? = null
+    private var cause: String? = null
     private var warning = false
     private val alarm = Runnable {
         pending?.let {
             warning = true
             display(it, true)
-            remember(if (detail.isNullOrBlank()) it else "$it。$detail")
+            remember(if (detail.isNullOrBlank()) it else "$it。$detail", cause)
         }
     }
 
@@ -23,6 +24,7 @@ internal class LiveFeedback(
         main.removeCallbacks(alarm)
         pending = null
         detail = null
+        cause = null
         warning = false
         display(text, false)
     }
@@ -33,8 +35,9 @@ internal class LiveFeedback(
 
     // A static screen may never produce a second frame. Arm once, even for
     // repeated reports of the same condition. Recovery cancels the alarm.
-    fun waiting(text: String, reason: String, detail: String? = null) {
+    fun waiting(text: String, reason: String, detail: String? = null, cause: String? = null) {
         this.detail = detail
+        this.cause = cause
         if (reason != pending) {
             main.removeCallbacks(alarm)
             pending = reason

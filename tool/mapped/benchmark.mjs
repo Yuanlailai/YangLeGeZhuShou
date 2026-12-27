@@ -88,11 +88,14 @@ function special(game,rules,key,fixture){
     const colors=rotating?base.flatMap((f,i)=>f?[i]:[]):[];
     check(!rotating||colors.length===24,'Incomplete color layout');
     check(slots.length===base.length&&base.filter(f=>!f).length===free.length,'Invalid deal');
+    // GoldBoard pays at ten. Mirror the public aggregate from the cloud map.
+    const lightningAllowance=rotating?undefined:base.concat(free).filter(f=>f===17).length-10;
+    check(rotating||lightningAllowance>=0,'Insufficient lightning cards');
     const order=slots.map((_,i)=>i).sort((i,j)=>slots[i][3]-slots[j][3]||
         slots[i][1]-slots[j][1]||slots[i][0]-slots[j][0]);
     const template=slots.map(([x,y,,kind],i)=>[x*10,y*10,kind===2,g.parents[i].map(p=>p.j)]);
     return {
-        mode:rotating?'color':'gold',template,colors,
+        mode:rotating?'color':'gold',template,colors,lightningAllowance,
         deal(id){
             const rng=random(id),deck=shuffle(free.slice(),rng);
             const state=new GoldBoard(g,{
@@ -180,13 +183,13 @@ async function simulate(){
     const {WorldPlan}=await import(local(resolve(policy,'screen_world.mjs')));
     for(const key of keys){
         const layout=extra?special(dailyRules,extra,key,catalog[key]):daily(dailyRules,catalog[key]);
-        const {template,mode,colors=[]}=layout;
+        const {template,mode,colors=[],lightningAllowance}=layout;
         const size=template.length;
         check(size%3===0&&size>0,'Expected a full deck');
         for(let j=worker;j<count;j+=workers){
             const id=seed+j+Number(world?key.slice(1):key)*37403;
             const sim=layout.deal(id),round=new TemplateRound(template,80);
-            const history={round,original:{cloud:{mode},world:{colors}}};
+            const history={round,original:{cloud:{mode,lightningAllowance},world:{colors}}};
             let view=sim.observe();
             const hint=new PlayHint(view,history);
             function start(prior){
@@ -201,7 +204,7 @@ async function simulate(){
             let s=start(history);
             checked=changed=0;
             const result={id,tape:[]};
-            if(frames)Object.assign(result,{template,mode,colors,frames:[]});
+            if(frames)Object.assign(result,{template,mode,colors,lightningAllowance,frames:[]});
             while(sim.left){
                 check(result.tape.length<size+14,'Too many actions');
                 const action=s.decide(view,[]);

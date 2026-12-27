@@ -15,6 +15,21 @@ const day = '2026-12-25';
 final fixture = File('test/fixtures/$day.json.gz').readAsBytesSync();
 typedef Json = Map<String, dynamic>;
 
+Future<Json> lightningMaps(int total, int goal) {
+  final data = jsonDecode(utf8.decode(gzip.decode(fixture)));
+  final world = data['world'];
+  world['mode'] = 'gold';
+  world['colorPool'] = {};
+  world['colorSlots'] = [];
+  world['counts']['1'] -= total;
+  world['counts']['17'] = total;
+  world['lightningSlots'] = List.generate(9, (i) => i + 100);
+  world['lightningInPool'] = total - 9;
+  world['collectCount'] = goal;
+  return decodeCloudMaps(
+      Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(data)))), day);
+}
+
 Json opening([String kind = 'daily']) => {
       'cards': cloudOpening(kind).observed,
       'tray': <int>[],
@@ -38,6 +53,17 @@ void main() {
   test('the Beijing day rolls over at 16:00 UTC, even across years', () {
     expect(mapDay(DateTime.utc(2026, 12, 31, 15, 59, 59)), '2026-12-31');
     expect(mapDay(DateTime.utc(2026, 12, 31, 16)), '2027-01-01');
+  });
+  test('only the validated lightning allowance reaches the planner', () async {
+    for (final kind in ['daily', 'world']) {
+      expect(maps[kind], isNot(contains('lightningAllowance')));
+    }
+    final gold = (await lightningMaps(12, 10))['world'] as Json;
+    expect(gold.keys,
+        unorderedEquals(['mode', 'layout', 'colors', 'lightningAllowance']));
+    expect(gold['lightningAllowance'], 2);
+    expect((await lightningMaps(15, 10))['world']['lightningAllowance'], 5);
+    await expectLater(lightningMaps(12, 13), throwsFormatException);
   });
   testWidgets('startup, automatic retry, manual retry and the map details',
       (tester) async {
@@ -145,6 +171,70 @@ void main() {
     addTearDown(runtime.close);
     return runtime;
   }
+
+  test('only matched gold maps with up to two misses start urgent', () async {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {ManualHistory} from './screen_learning.mjs';
+import {attachCloud} from './cloud_map.mjs';
+import {PlayHint} from './screen_strategy.mjs';
+globalThis.advise=message=>{
+    const view=JSON.parse(message), history=new ManualHistory(null,view);
+    attachCloud(history,view);
+    const hint=new PlayHint(view,history);
+    const result=hint.advise(view);
+    const options=hint.session.base.options;
+    return JSON.stringify({cloud:result.cloudMap,limit:options.planGold.limit,
+        urgent:options.clock===options.timers.urgent});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final view = opening('world');
+    view['cards'][0]['face'] = 17;
+    view['cards'][0]['gold'] = 4;
+    for (final (total, goal, urgent) in [
+      (12, 10, true),
+      (12, 9, false),
+      (15, 13, true),
+      (15, 10, false),
+      (18, 10, false),
+      (12, 12, true),
+    ]) {
+      runtime.cloudMaps = await lightningMaps(total, goal);
+      final result = runtime.evaluate(view);
+      expect(result['cloud']['lightningAllowance'], total - goal);
+      expect(result['limit'], urgent ? 0 : 'auto');
+      expect(result['urgent'], urgent);
+    }
+    final legacy = await lightningMaps(12, 10);
+    legacy['world'].remove('lightningAllowance');
+    runtime.cloudMaps = legacy;
+    expect(runtime.evaluate(view)['limit'], 'auto');
+    runtime.cloudMaps = null;
+    final local = runtime.evaluate(view);
+    expect(local['cloud'], isNull);
+    expect(local['limit'], 'auto');
+  }, skip: !native);
+
+  test('a resumed round keeps its matched lightning allowance offline',
+      () async {
+    maps = await lightningMaps(12, 10);
+    final first = engine();
+    expect(
+        first.evaluate(opening('world'))['cloudMap']['lightningAllowance'], 2);
+    final next = opening('world');
+    // The top at (16,32) leaves all lower cards covered.
+    final pick = next['cards'].removeAt(25);
+    next['tray'] = [pick['face']];
+    next['undoFace'] = pick['face'];
+    expect(first.evaluate(next)['steps'], 1);
+    first.close();
+    final restored = engine(cloud: false).evaluate(next);
+    expect(restored['steps'], 1);
+    expect(restored['cloudMap']['lightningAllowance'], 2);
+  }, skip: !native);
 
   for (final kind in ['daily', 'world']) {
     final daily = kind == 'daily';

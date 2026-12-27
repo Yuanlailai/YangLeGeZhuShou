@@ -24,6 +24,7 @@ internal class FloatingControls(
     private val screenHeight: Int,
     private val onPauseChanged: (Boolean) -> Unit,
     private val onClosed: () -> Unit,
+    private val onSave: () -> Unit,
     private val onStop: () -> Unit,
 ) : LinearLayout(context) {
     companion object {
@@ -107,11 +108,14 @@ internal class FloatingControls(
         setTextColor(color)
         paint.isFakeBoldText = true
         isSingleLine = true
+        if (android.os.Build.VERSION.SDK_INT >= 26)
+            setAutoSizeTextTypeUniformWithConfiguration(10, 14, 1, android.util.TypedValue.COMPLEX_UNIT_SP)
         setOnClickListener { click() }
     }
 
     private val pause = action("暂停识别", mint) { onPauseChanged(!paused) }
     private val stop = action("停止共享", Color.rgb(255, 193, 174), onStop)
+    private val save = action("保存诊断图", gold, onSave).apply { visibility = GONE }
     private val status = TextView(context).apply {
         text = "等待游戏画面"
         setTextColor(Color.WHITE)
@@ -126,6 +130,7 @@ internal class FloatingControls(
         addView(status, LayoutParams(LayoutParams.MATCH_PARENT, dp(26)))
         val row = LinearLayout(context)
         row.addView(pause, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        row.addView(save, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.25f))
         row.addView(stop, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
     }
@@ -219,6 +224,12 @@ internal class FloatingControls(
         handle.invalidate()
     }
 
+    fun enableSave(enabled: Boolean) {
+        if ((save.visibility == VISIBLE) == enabled) return
+        save.visibility = if (enabled) VISIBLE else GONE
+        if (expanded) expand(true)
+    }
+
     private fun expand(open: Boolean) {
         removeCallbacks(fold)
         val wasOpen = expanded
@@ -236,7 +247,8 @@ internal class FloatingControls(
         }
         handle.background = if (small) dock else circle
         handle.layoutParams = LayoutParams(if (small) tab else size, size)
-        params.width = if (open) minOf(dp(260), screenWidth - pad * 2) else if (small) tab else size
+        params.width = if (open) minOf(dp(if (save.visibility == VISIBLE) 338 else 260),
+            screenWidth - pad * 2) else if (small) tab else size
         params.height = if (open) dp(72) else size
         params.y = params.y.coerceAtMost(maxOf(0, screenHeight - params.height))
         params.x = if (dockRight) screenWidth - params.width - gap else gap
@@ -288,10 +300,10 @@ internal class FloatingControls(
     val needsCleanFrame get() = visible && (!compact || expanded ||
         boardAreas.isEmpty() || boardAreas.any { overlaps(it) })
 
-    fun clearForFrame() {
+    fun clearForFrame(force: Boolean = false) {
         if (!shown || touching) return
         if (expanded) expand(false)
-        if (!needsCleanFrame) return
+        if (!needsCleanFrame && !force) return
         alpha = 0f
         removeCallbacks(restore)
         postDelayed(restore, 450)

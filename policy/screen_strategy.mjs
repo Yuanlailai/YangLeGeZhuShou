@@ -33,6 +33,15 @@ const gold={...settings[preset.gold],...settings.general_v3.gold,wideBeam:true,
     afterReward:{...ordinary,width:28,discount:.96,cost:2,late:specialLate,rebalance},
     reward:preset.reward,chase:settings.gold_route};
 const firstGold={...gold,width:30,discount:.96,cost:2,guard:31,afterReward:firstBoard};
+const openingGold={...gold,planGold:{...gold.planGold,limit:0}};
+
+// With at most two misses to spare, give deadlines urgent weight from turn one.
+// Learned templates and older checkpoints still use the layout-based limit.
+function mappedGold(cloud) {
+    const spare=cloud?.lightningAllowance;
+    return cloud?.mode==='gold' && Number.isInteger(spare) && spare>=0 && spare<=2 ?
+        openingGold : gold;
+}
 
 import {applyStructure,Remaining} from './screen_structure.mjs';
 
@@ -173,7 +182,7 @@ class PlaySession extends ManualSession {
                 const memory=this.base.memory,prior=memory.pressure;
                 memory.pressure=(current=v)=>this.goldMap.adjust(current,prior.call(memory,current));
             }
-            const options=this.goldMap.startedComplete ? gold :
+            const options=this.goldMap.startedComplete ? mappedGold(this.world?.history?.original?.cloud) :
                 this.estimateDepth || this.remaining?.estimateDepth ? firstGold : {...gold,afterReward:null};
             this.goldPolicy??=supplyGoldForShape(this.base.memory.shape,options,[],null,this.base);
         } else if(this.mappedColor){

@@ -13,7 +13,7 @@ import kotlin.math.PI
 /** One non-interactive surface. All coordinates refer to the captured display. */
 internal class HintLayer(context: Context, private val w: Int, private val h: Int,
                          private val screenW: Int, private val screenH: Int,
-                         data: Map<*, *>) : View(context) {
+                         data: Map<*, *>, val tray: TrayProbe? = null) : View(context) {
     private val windows = context.getSystemService(WindowManager::class.java)
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         typeface = Typeface.DEFAULT_BOLD
@@ -22,6 +22,22 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
     private val dark = Color.rgb(10, 36, 37)
     private val gold = Color.rgb(255, 211, 22)
     private val tip = data["tip"] as? String ?: ""
+    val diagnostic = data["diagnostic"] as? Map<*, *>
+    private val slot = diagnostic?.get("slot") as? List<*>
+    // Only use the header. Keep the phone's status bar above the first line.
+    private val headerTop = if (diagnostic != null && Build.VERSION.SDK_INT >= 30) {
+        val insets = windows.maximumWindowMetrics.windowInsets
+            .getInsetsIgnoringVisibility(WindowInsets.Type.statusBars() or WindowInsets.Type.displayCutout())
+        (insets.top * h.toFloat() / screenH + 3f).coerceIn(h * .02f, h * .055f)
+    } else h * .042f
+    private val unit = minOf(w * .038f, (h * .105f - headerTop) / 2.85f)
+    private val header = RectF(w * .025f, headerTop, w * .975f, headerTop + unit * 2.85f)
+    private val failedSlot = slot?.let {
+        val x = (it[0] as Number).toFloat()
+        val y = (it[1] as Number).toFloat()
+        val r = (it[2] as Number).toFloat() * .49f
+        RectF(x-r, y-r, x+r, y+r)
+    }
     private val tipY = ((data["y"] as? Number)?.toFloat() ?: 0f).coerceIn(w * .06f, h - w * .06f)
     private data class Mark(val x: Float, val y: Float, val size: Float, val label: String,
                             val kind: String, val width: Float, val height: Float)
@@ -93,6 +109,15 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
     // Ignore unrelated animation as well as our own strokes. Keep sampling
     // the face inside the ring and the other cards, regardless of score mode.
     fun ignoreChange(x: Int, y: Int): Boolean {
+        if (diagnostic != null) {
+            if (x >= header.left - 3 && x <= header.right + 3 &&
+                y >= header.top - 3 && y <= header.bottom + 3) return true
+            failedSlot?.let {
+                val edge = maxOf(abs(x - it.centerX()), abs(y - it.centerY()))
+                // Keep monitoring the entire slot interior, including corners.
+                if (abs(edge - it.width() / 2) <= it.width() * .10f + 2) return true
+            }
+        }
         if (watch.isNotEmpty() && watch.none { it.contains(x, y) }) return true
         if (tip.isNotEmpty() && abs(y - tipY) < w * .05f) return true
         return marks.any {
@@ -132,9 +157,37 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             if (isAttachedToWindow) postInvalidateDelayed(32L)
         }
         if (tip.isNotEmpty()) label(canvas, w / 2f, tipY, tip, w * .038f, w * .93f, dark, gold)
+        diagnostic?.let { drawDiagnostic(canvas, it) }
         onFirstDraw?.let { callback ->
             onFirstDraw = null
             post { callback() }
+        }
+    }
+
+    private fun drawDiagnostic(canvas: Canvas, info: Map<*, *>) {
+        paint.style = Paint.Style.FILL
+        paint.color = Color.rgb(16, 47, 43)
+        canvas.drawRoundRect(header, unit * .42f, unit * .42f, paint)
+        paint.textAlign = Paint.Align.LEFT
+        fun line(key: String, left: Float, y: Float, font: Float, width: Float, color: Int) {
+            val text = info[key] as? String ?: return
+            paint.textSize = font * unit
+            paint.textSize *= minOf(1f, w * width / paint.measureText(text))
+            paint.color = color
+            canvas.drawText(text, left * w, header.top + unit * y - (paint.ascent() + paint.descent()) / 2, paint)
+        }
+        line("heading", .05f, .77f, 1f, .55f, Color.rgb(255, 212, 114))
+        line("label", .62f, .77f, .68f, .33f, Color.rgb(188, 233, 214))
+        line("action", .05f, 2.04f, .90f, .90f, Color.WHITE)
+        paint.textAlign = Paint.Align.CENTER
+        failedSlot?.let {
+            val d = it.width()
+            paint.color = Color.rgb(255, 50, 50)
+            paint.style = Paint.Style.STROKE
+            paint.strokeWidth = d * .062f
+            paint.pathEffect = DashPathEffect(floatArrayOf(d * .16f, d * .09f), 0f)
+            canvas.drawRoundRect(it, d * .14f, d * .14f, paint)
+            paint.pathEffect = null
         }
     }
 

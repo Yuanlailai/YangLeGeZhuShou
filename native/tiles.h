@@ -39,6 +39,8 @@ struct Board {
     std::vector<Card> unlinked;
     std::vector<Card> cards;
     std::string error;
+    // Only a diagnostic for failed scans. Never an input to matching or scoring.
+    std::string theme;
 };
 Board read(const uint8_t* rgba, int w, int h, const uint8_t* templates=nullptr,int bytes=0);
 std::string serialize(const Board&,bool offBoard=false);

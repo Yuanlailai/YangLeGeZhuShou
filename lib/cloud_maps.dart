@@ -114,7 +114,13 @@ Map<String, dynamic> _validate(Map data, int level) {
           ? 'color'
           : 'ordinary';
   _check(data['mode'] == mode);
-  return {'mode': mode, 'layout': layout, 'colors': colors};
+  return {
+    'mode': mode,
+    'layout': layout,
+    'colors': colors,
+    // Keep the fixed positions and the undealt pool out of the planner.
+    if (gold > 0) 'lightningAllowance': gold - goal,
+  };
 }
 
 Future<Map<String, dynamic>> decodeCloudMaps(

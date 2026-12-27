@@ -33,6 +33,7 @@ class Board {
         limited = json['limited'] == true,
         failedSlot = json['failedSlot'] ?? 0,
         reason = json['reason'] ?? '',
+        theme = json['theme'] ?? '',
         found = json['found'] ?? 0,
         filled = json['filled'] ?? 0,
         trayY = json['trayY'],
@@ -62,7 +63,7 @@ class Board {
   final int width, height, trayY, pitch;
   final int left, playWidth, trayWidth, failedSlot, found, filled;
   final bool limited, offBoard;
-  final String reason;
+  final String reason, theme;
   final List<int> buttons, boltSlots;
   final List<List<int>> buttonRects;
   // A recognized fragment with no confirmed covering tile must never

@@ -33,6 +33,8 @@ class FrameStability {
         b.height == old.height &&
         b.error == old.error &&
         b.reason == old.reason &&
+        b.theme == old.theme &&
+        b.offBoard == old.offBoard &&
         b.failedSlot == old.failedSlot &&
         b.found == old.found &&
         b.filled == old.filled &&

@@ -62,7 +62,9 @@ std::string serialize(const Board& b,bool offBoard) {
     out<<"],\"unlinked\":[";
     first=true;
     for(auto& c:b.unlinked)emit(c);
-    out<<"],\"order\":[";
+    out<<"]";
+    if(!b.theme.empty())out<<",\"theme\":\""<<b.theme<<"\"";
+    out<<",\"order\":[";
     out<<"]}";
     return out.str();
 }
@@ -81,7 +83,7 @@ char* tile_scan_known(const uint8_t* rgba,int32_t w,int32_t h,const uint8_t* ban
         // The stateful rollout chooses the move after symbol alignment.
         // Preserve the original diagnostic for offline scans. Only the live
         // monitor treats a missing board without game features as waiting.
-        const bool scene=(b.error=="tray" || b.error=="board" || b.error=="blank")
+        const bool scene=(b.error=="tray" || b.error=="board" || b.error=="blank" || !b.theme.empty())
                          && !tiles::hasGameEvidence(rgba,b);
         auto s=tiles::serialize(b,scene);
         auto result=static_cast<char*>(std::malloc(s.size()+1));

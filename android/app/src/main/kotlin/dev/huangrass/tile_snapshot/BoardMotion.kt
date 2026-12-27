@@ -1,6 +1,60 @@
 package dev.huangrass.tile_snapshot
 
 import kotlin.math.abs
+import java.nio.ByteBuffer
+
+// The ordinary motion grid deliberately excludes walking animals above the
+// tray. A theme change can affect only the thin rim, and a small obstruction
+// in an empty slot may fall between grid points. Probe only those locations
+// on a known tray. Never infer a card or modify an input buffer here.
+internal class TrayProbe(left: Int, top: Int, width: Int, pixels: ByteBuffer, stride: Int) {
+    private val xs = IntArray(84)
+    private val ys = IntArray(84)
+    private val reference = IntArray(84)
+
+    init {
+        val side = width / 7
+        for (i in xs.indices) {
+            if (i < 21) {
+                xs[i] = left + (i + 1) * width / 22
+                ys[i] = top - maxOf(1, width / 280)
+            } else {
+                val j = i - 21
+                xs[i] = left + (2 * (j / 9) + 1) * width / 14 + (j % 3 - 1) * side / 16
+                ys[i] = top + side / 2 + (j / 3 % 3 - 1) * side / 16
+            }
+            reference[i] = pixels.getInt(ys[i] * stride + xs[i] * 4)
+        }
+    }
+
+    private fun delta(a: Int, b: Int) = maxOf(abs((a and 255) - (b and 255)),
+        abs((a ushr 8 and 255) - (b ushr 8 and 255)),
+        abs((a ushr 16 and 255) - (b ushr 16 and 255)))
+
+    fun changed(pixels: ByteBuffer, stride: Int, covered: (Int, Int) -> Boolean): Boolean {
+        fun sample(i: Int) = pixels.getInt(ys[i] * stride + xs[i] * 4)
+        var rim = 0
+        for (i in 0 until 21) {
+            if (delta(reference[i], sample(i)) > 48 && !covered(xs[i], ys[i])) rim++
+        }
+        if (rim >= 15) return true
+        for (start in 21 until xs.size step 9) {
+            val center = start + 4
+            if (delta(reference[center], sample(center)) <= 88) continue
+            var before = 0
+            var after = 0
+            var changes = 0
+            for (i in start until start + 9) {
+                val p = sample(i)
+                if (delta(reference[i], reference[center]) < 14) before++
+                if (delta(p, sample(center)) < 14) after++
+                if (delta(reference[i], p) > 88 && !covered(xs[i], ys[i])) changes++
+            }
+            if (changes >= 6 && (before == 9 || after == 9)) return true
+        }
+        return false
+    }
+}
 
 /** Regions of a single clean scan, in the projection's sparse sample grid. */
 internal class BoardMotion(width: Int, height: Int, trayY: Int) {

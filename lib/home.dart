@@ -34,6 +34,7 @@ class AssistantHome extends StatelessWidget {
     this.issue,
     this.saving = false,
     this.onSave,
+    this.onDiagnostic,
   });
   final bool running, starting, hasUpdate, desktop, saving;
   final String notice;
@@ -43,7 +44,7 @@ class AssistantHome extends StatelessWidget {
   final String? cloudStatus;
   final VoidCallback? onCloud;
   final Map<String, bool> inventory;
-  final VoidCallback? onToggle, onSave, onResume;
+  final VoidCallback? onToggle, onSave, onResume, onDiagnostic;
   final int limit;
   final bool canFinish;
   final ValueChanged<String>? onItem;
@@ -191,22 +192,46 @@ class AssistantHome extends StatelessWidget {
                       fontSize: 15,
                       fontWeight: FontWeight.w700,
                       color: Color(0xff813c0c)))),
+          Text(issue.code,
+              style: const TextStyle(fontSize: 12, color: Color(0xff813c0c))),
         ]),
         const SizedBox(height: 5),
         Text(issue.detail,
             style: const TextStyle(
                 fontSize: 13, height: 1.45, color: Color(0xff77471e))),
-        if (issue.frame != null) ...[
+        if (onDiagnostic != null || issue.frame != null) ...[
+          if (onDiagnostic != null) ...[
+            const SizedBox(height: 5),
+            Text(
+                issue.frame == null
+                    ? '没有可导出的游戏画面，诊断图只含文字。'
+                    : '反馈时建议保存诊断图。异常截图只保留原画面。',
+                style: const TextStyle(
+                    fontSize: 12, height: 1.35, color: Color(0xff77471e))),
+          ],
           const SizedBox(height: 9),
-          OutlinedButton.icon(
-            style: OutlinedButton.styleFrom(
-                padding: const EdgeInsets.symmetric(vertical: 9),
-                foregroundColor: const Color(0xff7b390c),
-                side: const BorderSide(color: Color(0xffdeb580))),
-            onPressed: saving ? null : onSave,
-            icon: const Icon(Icons.save_alt_rounded, size: 18),
-            label: Text(saving ? '正在保存…' : '保存异常截图'),
-          ),
+          Row(children: [
+            if (onDiagnostic != null)
+              Expanded(
+                  child: FilledButton(
+                style: FilledButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 10)),
+                onPressed: saving ? null : onDiagnostic,
+                child: _fit(Text(saving ? '正在保存…' : '保存诊断图')),
+              )),
+            if (issue.frame != null) ...[
+              const SizedBox(width: 8),
+              Expanded(
+                  child: OutlinedButton(
+                style: OutlinedButton.styleFrom(
+                    padding: const EdgeInsets.symmetric(vertical: 9),
+                    foregroundColor: const Color(0xff7b390c),
+                    side: const BorderSide(color: Color(0xffdeb580))),
+                onPressed: saving ? null : onSave,
+                child: _fit(const Text('保存异常截图')),
+              ))
+            ],
+          ]),
         ],
         if (recovery != null) ...[const SizedBox(height: 7), recovery!],
       ]));

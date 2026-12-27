@@ -1,7 +1,32 @@
 // Compile together with BoardMotion.kt and run on the JVM. No device required.
 package dev.huangrass.tile_snapshot
 
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+
 fun main() {
+    val stride = 720 * 4 + 32
+    val buffer = ByteBuffer.allocate(stride * 1600).order(ByteOrder.LITTLE_ENDIAN)
+    val tray = TrayProbe(38, 1321, 644, buffer, stride)
+    fun block(x: Int, y: Int, w: Int, h: Int, c: Int) {
+        for (j in y until y + h) for (i in x until x + w) buffer.putInt(j * stride + i * 4, c)
+    }
+    fun changed() = tray.changed(buffer, stride) { _, _ -> false }
+    block(30, 1200, 630, 110, 0xffffff)
+    block(65, 1319, 80, 1, 0xffcbaa)
+    check(!changed()) // walking decoration and a short strip
+    block(38, 1319, 644, 1, 0xaa6721)
+    check(changed()) // only the long rim changes colour
+    block(38, 1319, 644, 1, 0)
+    block(360, 1367, 1, 1, 0xffffff)
+    check(!changed())
+    block(350, 1357, 17, 17, 0x986235)
+    check(changed())
+    check(!tray.changed(buffer, stride) { x, _ -> x in 340..370 })
+    val blocked = TrayProbe(38, 1321, 644, buffer, stride)
+    block(350, 1357, 17, 17, 0)
+    check(blocked.changed(buffer, stride) { _, _ -> false })
+
     val board = BoardMotion(900, 2000, 1590).apply {
         tile(225, 550, 90)
         tile(450, 1470, 108) // reserve

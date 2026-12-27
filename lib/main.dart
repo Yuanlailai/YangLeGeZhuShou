@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:ffi' show Abi;
 import 'dart:io';
 import 'cloud_maps.dart';
+import 'diagnostic.dart';
 import 'failure.dart';
 import 'frame_stability.dart';
 import 'package:flutter/material.dart';
@@ -191,25 +192,41 @@ class _ReviewState extends State<ReviewPage> {
   int _version = 0, _limit = Platform.isAndroid ? 1 : 3;
   Completer<void>? _sampling;
   String _notice = '';
-  FrameIssue? _issue;
+  Diagnostic? _report;
+  String? _system, _resolution;
+  FrameIssue? get _issue => _report?.issue;
+  set _issue(FrameIssue? value) {
+    _report?.elapsed.stop();
+    _report = value == null
+        ? null
+        : Diagnostic(value, _status, _planner.patternCount,
+            system: _system, resolution: _resolution);
+  }
+
   bool _accepted = false;
   bool _betweenBoards = false;
   bool get _intro => _status['intro'] == true;
   bool get _active => _board?.valid == true && _accepted && !_manual;
   bool _current(int version) => mounted && _monitor && version == _version;
 
-  Future<void> _save() async {
-    final frame = _issue?.frame;
-    if (frame == null || _saving) return;
+  Future<bool> _save({bool diagnostic = false, bool floating = false}) async {
+    final report = _report;
+    final frame = report?.issue.frame;
+    if (report == null || !diagnostic && frame == null || _saving) return false;
     setState(() => _saving = true);
     try {
-      final location = await (widget.save ?? saveFailure)(frame);
-      if (mounted && location != null) _message('异常截图已保存到$location');
+      final location = diagnostic
+          ? await savePng(await report.encode())
+          : await (widget.save ?? saveFailure)(frame!);
+      if (!floating && mounted && location != null)
+        _message('${diagnostic ? "诊断图" : "异常截图"}已保存到$location');
+      return location != null;
     } catch (_) {
-      if (mounted)
+      if (!floating && mounted)
         _message(Platform.isWindows
             ? '保存失败，请检查工具目录的写入权限和可用空间。'
             : '保存失败，请检查可用空间后重试。');
+      return false;
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -236,6 +253,7 @@ class _ReviewState extends State<ReviewPage> {
   void _cancelMoveWait() {
     _moveWait?.cancel();
     _moveWait = null;
+    if (_issue?.code == 'P04') _issue = null;
   }
 
   // Start on the service event, since Flutter may not paint while the game
@@ -261,7 +279,11 @@ class _ReviewState extends State<ReviewPage> {
     }
     if (result['awaitingMove'] == true) {
       _moveWait ??= Timer(const Duration(seconds: 3), () {
-        if (mounted) setState(() {});
+        if (mounted && _reviewMove)
+          setState(() {
+            _issue =
+                FrameIssue.describe('move', _board).withPixels(_board!, null);
+          });
       });
     }
     _board = b;
@@ -319,6 +341,9 @@ class _ReviewState extends State<ReviewPage> {
       images.setMethodCallHandler((call) async {
         switch (call.method) {
           case 'liveStarted':
+            final device = call.arguments as Map?;
+            _system = device?['system'];
+            _resolution = device?['resolution'];
             _setGameWaiting(true);
             setState(() => _startSession());
           case 'liveStopped':
@@ -341,8 +366,25 @@ class _ReviewState extends State<ReviewPage> {
             }
           case 'liveWarning':
             if (_monitor && !_mobilePaused && mounted) {
-              setState(() => _lastLiveWarning = call.arguments as String);
+              final warning = call.arguments as Map;
+              final cause = warning['cause'] as String?;
+              setState(() {
+                _lastLiveWarning = warning['text'] as String;
+                if (cause == 'move') {
+                  if (_active && _status['awaitingMove'] == true) {
+                    _issue = FrameIssue.describe('move', _board)
+                        .withPixels(_board!, null);
+                  }
+                } else if (cause != null) {
+                  _issue = FrameIssue.describe(cause, null);
+                  _notice = '';
+                }
+              });
+              if (cause != null && (cause != 'move' || _issue?.code == 'P04'))
+                return _report?.banner;
             }
+          case 'saveDiagnostic':
+            return _save(diagnostic: true, floating: true);
           case 'liveBank':
             if (_sampling != null) await _sampling!.future;
             return await _planner.templates() ?? Uint8List(0);
@@ -387,6 +429,7 @@ class _ReviewState extends State<ReviewPage> {
     _timer?.cancel();
     _hints.close();
     _monitor = _starting = false;
+    _report?.elapsed.stop();
     _stability.reset();
     _notice = reason;
     // Retain the last failed frame so the player can stop sharing before saving.
@@ -463,38 +506,37 @@ class _ReviewState extends State<ReviewPage> {
         problem = FrameIssue.describe(b.error, b);
       }
       if (!_current(version)) return null;
+      Uint8List? pixels;
       if (problem != null) {
         // Android can stop emitting frames on a static screen. The service
         // waits for quiet and cancels this request if the image changes.
-        Uint8List? pixels;
         try {
           pixels =
               await images.invokeMethod<Uint8List>('errorPixels', packet['id']);
         } on PlatformException {/* The captured image may already be closed. */}
         if (!_current(version) || pixels == null) return null;
-        _issue = problem.withPixels(b, pixels);
-        _notice = '';
-      } else {
-        _issue = null;
       }
+      if (result != null) _accept(b, result);
+      _issue = problem?.withPixels(b, pixels);
       if (result == null) {
+        _notice = '';
         _cancelMoveWait();
         _accepted = false;
         return {
           'marks': const [],
           'issue': problem?.title ?? '牌面识别失败',
           'detail': problem?.detail,
-          'tip': '识别异常，请回助手查看',
-          'y': b.trayY > 0 ? b.trayY - b.playWidth * .072 : b.height * .7
+          'diagnostic': _report?.banner,
         };
       }
-      _accept(b, result);
       final hints = mobileHints(b, _limit);
       return {
         ...hints,
         'count': b.tiles.length,
         if (result['intro'] == true) 'intro': true,
         if (problem != null) ...{
+          'diagnostic': _report?.banner,
+          if (result['outOfSync'] == true) 'tip': '',
           'issue': problem.title,
           'detail': problem.detail
         },
@@ -543,6 +585,7 @@ class _ReviewState extends State<ReviewPage> {
   }
 
   void _settling() {
+    _hints.clear();
     _issue = null;
     _notice = '正在核对牌面…';
   }
@@ -565,11 +608,18 @@ class _ReviewState extends State<ReviewPage> {
           : await grab(true, previous);
       if (!_current(version)) return;
       final b = f.board;
-      if (b.offBoard) {
+      if (b.offBoard && b.theme.isEmpty && b.error != 'blank') {
         _waitForBoard();
         return;
       }
-      if (saved && f.pixels == null && !_active) return;
+      if (saved &&
+          f.pixels == null &&
+          !_active &&
+          !b.offBoard &&
+          _issue?.sample?.board.error == b.error) {
+        await _showFailure(b);
+        return;
+      }
       if (!b.valid) throw b.error.isEmpty ? 'board' : b.error;
       if (f.pixels != null) {
         _hints.clear();
@@ -598,10 +648,16 @@ class _ReviewState extends State<ReviewPage> {
           return _settling();
         }
         _accept(candidate, result);
-        _issue = FrameIssue.fromAdvice(candidate)?.withPixels(b, f.pixels);
+        _issue = _reviewMove
+            ? FrameIssue.describe('move', b).withPixels(b, null)
+            : FrameIssue.fromAdvice(candidate)?.withPixels(b, f.pixels);
         if (_issue == null) _stability.reset();
       } else {
         if (!_active) return;
+      }
+      if (_report != null) {
+        await _showFailure(b);
+        return;
       }
       if (_intro || _status['outOfSync'] == true) {
         _hints.clear();
@@ -613,7 +669,6 @@ class _ReviewState extends State<ReviewPage> {
       _notice = _hints.occluded ? '游戏盖住了标记，正在重试。' : '';
     } catch (e) {
       if (!_current(version)) return;
-      _hints.clear();
       _cancelMoveWait();
       _accepted = false;
       final code = e is String ? e : phase;
@@ -623,6 +678,7 @@ class _ReviewState extends State<ReviewPage> {
         _waitForBoard();
         _notice = '等待游戏窗口，打开后自动继续。';
       } else if (code == 'focus') {
+        _hints.clear();
         _notice = '已暂停，切回游戏后继续。';
         _stability.reset();
       } else {
@@ -639,20 +695,38 @@ class _ReviewState extends State<ReviewPage> {
         // A persistent failure keeps exactly its first confirmed screenshot.
         if (_issue?.title != problem.title ||
             _issue?.detail != problem.detail ||
-            _issue?.frame?.board.width != sample?.board.width ||
-            _issue?.frame?.board.height != sample?.board.height ||
-            _issue?.frame?.board.client != sample?.board.client ||
-            _issue?.frame == null && sample?.pixels != null) {
+            _issue?.sample?.board.width != sample?.board.width ||
+            _issue?.sample?.board.height != sample?.board.height ||
+            _issue?.sample?.board.client != sample?.board.client ||
+            _issue?.frame == null &&
+                sample?.pixels != null &&
+                code != 'blank') {
           _issue = sample == null
               ? problem
               : problem.withPixels(sample.board, sample.pixels);
         }
         _notice = '';
+        if (sample == null || code == 'overlay') {
+          _hints.clear();
+        } else {
+          await _showFailure(sample.board);
+        }
       }
     } finally {
       _sampling = null;
       done.complete();
       if (mounted && prior != (_messageText, _issue, _board)) setState(() {});
+    }
+  }
+
+  Future<void> _showFailure(Board frame) async {
+    final report = _report;
+    if (report == null) return;
+    try {
+      await _hints.showFailure(frame, report, limit: _limit);
+    } catch (_) {
+      // A missing overlay must not overwrite the original diagnostic.
+      _hints.clear();
     }
   }
 
@@ -695,12 +769,10 @@ class _ReviewState extends State<ReviewPage> {
         onChangeSkin: _manual ? null : _changeSkin,
         onUpdates: _checkUpdates,
         hasUpdate: _hasUpdate,
-        issue: _reviewMove
-            ? FrameIssue(
-                '还不能确定取走了哪张牌', '已确认的步数和道具记录已保留。确认牌面稳定后，点「接着本局」从当前牌面继续评分。')
-            : _issue,
+        issue: _issue,
         saving: _saving,
-        onSave: _save,
+        onSave: () => _save(),
+        onDiagnostic: _report == null ? null : () => _save(diagnostic: true),
         recovery: _active &&
                 _status['outOfSync'] == true &&
                 (_status['awaitingMove'] != true || _reviewMove)

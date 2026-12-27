@@ -368,6 +368,7 @@ int identify(Board& board, const Image& im, int x, int y, int size,bool marked=f
     return int(board.patterns.size());
 }
 bool boltShape(const std::vector<int>& pixels,int stride,int left,int top,int w,int h);
+template<bool anyLight=false>
 std::vector<Rect> components(const Image& im,int top,int bottom,bool bolt=false){
     int w=im.w, h=bottom-top;
     std::vector<uint8_t> mask(w*h);
@@ -375,7 +376,10 @@ std::vector<Rect> components(const Image& im,int top,int bottom,bool bolt=false)
         {
             auto c=im.get(x,top+y);
             // Resampling blends the cream border with the outlines on small scales.
-            mask[y*w+x]=bolt?(c.r>=235&&c.g>=215&&c.b>=18&&c.b<=175):light(c)||(w<600 && c.r>=211 && c.g>=222 && c.b>=163 && c.b<=229);
+            if constexpr(anyLight)
+                mask[y*w+x]=min({c.r,c.g,c.b})>=170 && max({c.r,c.g,c.b})>=222;
+            else
+                mask[y*w+x]=bolt?(c.r>=235&&c.g>=215&&c.b>=18&&c.b<=175):light(c)||(w<600 && c.r>=211 && c.g>=222 && c.b>=163 && c.b<=229);
         }
     std::vector<int> q;
     std::vector<Rect> out;
@@ -494,6 +498,75 @@ bool boardFeatures(const Image& im,bool hasTray,bool requireLayout){
         if(fourCorners(im,p) && ++faces>=needed)return true;
     }
     return false;
+}
+
+// Failure-only probe. Require both a long, centred tray with a repeating
+// slot floor and several square, illustrated faces. Never accept a guessed
+// layout for play or use it to relax hasGameEvidence's privacy check.
+int contrast(Color a,Color b){
+    return max({std::abs(a.r-b.r),std::abs(a.g-b.g),std::abs(a.b-b.b)});
+}
+bool repeatedFloor(const Image& im,Rect tr,bool unknown){
+    const auto rim=im.get(im.w/2,tr.y-1);
+    const auto reference=im.get(tr.x+tr.w*13/14,tr.y+tr.h/2);
+    if(contrast(reference,rim)<20 || (unknown && empty(reference,lip(rim)==3)))return false;
+    int flat=0;
+    for(int i=0;i<7;i++){
+        const int x=tr.x+(2*i+1)*tr.w/14,y=tr.y+tr.h/2;
+        int matches=0;
+        for(int a:{-1,0,1})for(int b:{-1,0,1})
+            matches+=contrast(reference,im.get(x+a*tr.h/4,y+b*tr.h/4))<18;
+        flat+=matches>=8;
+    }
+    return flat>=4;
+}
+Rect alternateTray(const Image& im){
+    const int w=im.w;
+    for(int y=im.h*56/100;y<im.h*89/100;y++){
+        const Color rim=im.get(w/2,y);
+        if(lip(rim) || contrast(rim,im.get(w/2,y-1))<18)continue;
+        int end=y;
+        while(end-y<.03*w && contrast(im.get(w/2,end),rim)<14)end++;
+        if(end-y<.005*w || end-y>.028*w)continue;
+        int l=w/2,r=l,mid=(y+end)/2;
+        while(l>0 && contrast(im.get(l-1,mid),rim)<15)--l;
+        while(r<w && contrast(im.get(r,mid),rim)<15)++r;
+        if(r-l<.69*w || r-l>.98*w || std::abs(l+r-w)>.06*w)continue;
+        Rect tr{l,end,r-l,(r-l)/7};
+        if(end+tr.h<im.h && repeatedFloor(im,tr,false))return tr;
+    }
+    return {};
+}
+std::string themeHint(const Image& im,Rect tr,const Board& b){
+    if(b.error=="tray")tr=alternateTray(im);
+    else if(b.error=="slot" && b.reason=="rim"){
+        if(!repeatedFloor(im,tr,true))return {};
+    }else if(b.error!="board" || b.found)return {};
+    if(!tr.w)return {};
+    // A toolbar or a lone row of app icons is insufficient. Require matching
+    // sizes across at least two rows and contrast inside the candidate cards.
+    int firstY=-1,side=0,faces=0,unfamiliar=0,tools=0;
+    for(int k=0;k<3;k++)tools+=button(im,k)>=0;
+    bool rows=false;
+    for(auto p:components<true>(im,im.h/10,tr.y)){
+        if(p.w<im.w*.065 || p.w>im.w*.13 || std::abs(p.h-p.w)>.12*p.w ||
+           (side && std::abs(side-p.w)>.14*side))continue;
+        const int d=p.w/7;
+        auto base=im.get(p.x+d,p.y+d);
+        int corners=0,detail=0;
+        for(int x:{d,p.w-d})for(int y:{d,p.h-d})
+            corners+=contrast(base,im.get(p.x+x,p.y+y))<24;
+        for(int x=2;x<=6;x++)for(int y=2;y<=6;y++)
+            detail+=contrast(base,im.get(p.x+p.w*x/8,p.y+p.h*y/8))>=42;
+        if(corners<4 || detail<3)continue;
+        if(!side){side=p.w;firstY=p.y;}
+        rows|=p.y-firstY>side*.8;
+        faces++;
+        unfamiliar+=!light(base);
+    }
+    if(!rows || faces<(tools>=2?4:6))return {};
+    if(b.error=="board")return unfamiliar>=4?"faces":"";
+    return b.error=="slot"?"floor":"rim";
 }
 }
 
@@ -743,26 +816,33 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
     }
     const Rect tr=tray(im);
     auto original=readBoard(b,im,tr,bank,bytes);
-    if(original.error!="tray" && original.reason!="rim")return original;
+    if(original.error.empty())return original;
+    // Only diagnose after the normal scan and any applicable colour retry
+    // have failed. Never change the original error code or accept new cards.
+    auto diagnose=[&](){
+        original.theme=themeHint(im,tr,original);
+        return std::move(original);
+    };
+    if(original.error!="tray" && original.reason!="rim")return diagnose();
 
     // Retry only a missing tray or an unconfirmed edge. Verify the long
     // centred strip before copying a full frame, including on non-game apps.
     ToneCurve curve;
-    if(!estimateCurve(im,curve))return original;
+    if(!estimateCurve(im,curve))return diagnose();
     auto correctedLip=[&](Color c){
         int kind=lip({curve[c.r],curve[c.g],curve[c.b]});
         return kind==1 || kind==3 ? kind : 0;
     };
     const Rect retry=findTray(im,correctedLip);
-    if(!retry.w)return original;
+    if(!retry.w)return diagnose();
     if(tr.w){
         const int kind=correctedLip(im.get(w/2,retry.y-1));
-        if(lip(im.get(w/2,tr.y-1))!=kind || std::abs(retry.w-tr.w)>.08*w)return original;
+        if(lip(im.get(w/2,tr.y-1))!=kind || std::abs(retry.w-tr.w)>.08*w)return diagnose();
         // On a washed-out grey tray the floor below a held card can look
         // like a second lip. Only move up one slot if no card was read.
         const int dy=tr.y-retry.y;
         const bool floor=kind==1 && !original.filled && dy>.75*retry.h && dy<1.35*retry.h;
-        if(!floor && std::abs(dy)>.02*w)return original;
+        if(!floor && std::abs(dy)>.02*w)return diagnose();
     }
 
     // Use the same colours for occupied slots, board icons and template
@@ -771,7 +851,7 @@ Board read(const uint8_t* rgba,int sourceWidth,int h,const uint8_t* bank,int byt
     for(size_t i=0;i<normalized.size();i+=4)for(int k=0;k<3;++k)
         normalized[i+k]=curve[normalized[i+k]];
     auto corrected=readBoard(b,{normalized.data(),w,h},retry,bank,bytes);
-    if(!corrected.error.empty() || int(corrected.hand.size())<original.filled)return original;
+    if(!corrected.error.empty() || int(corrected.hand.size())<original.filled)return diagnose();
     return corrected;
 }
 }
