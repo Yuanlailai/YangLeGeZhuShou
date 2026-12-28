@@ -1,6 +1,7 @@
 import 'dart:convert';
 import 'dart:typed_data';
 import 'bindings.dart';
+import 'live_timing.dart';
 import 'patterns.dart';
 import 'round.dart';
 import 'policy_runtime.dart';
@@ -137,9 +138,9 @@ class Play {
     engine.selectWindow(key);
   }
 
-  Map<String, dynamic> analyze(Board b, Map options) {
+  Map<String, dynamic> analyze(Board b, Map options, {PlanProgress? progress}) {
     _select(b.window);
-    return _game.analyze(b, options);
+    return _game.analyze(b, options, progress);
   }
 
   Map<String, dynamic> finish(
@@ -317,14 +318,25 @@ class _Game {
     return shared >= 2 && shared * 2 >= b.tiles.length;
   }
 
-  Map<String, dynamic> analyze(Board b, Map options) {
+  Map<String, dynamic> analyze(Board b, Map options, PlanProgress? progress) {
+    T timed<T>(PlanStage stage, T Function() run) {
+      if (progress == null) return run();
+      progress(stage, null);
+      final clock = Stopwatch()..start();
+      try {
+        return run();
+      } finally {
+        progress(stage, clock.elapsedMilliseconds);
+      }
+    }
+
     // Do not allocate face IDs, create checkpoints or run a search for level one.
     if (b.introductory(alreadyWaiting: waitingForSecond) &&
         (waitingForSecond || !_continuingSmallBoard(b))) {
       waitingForSecond = true;
       return {'intro': true, 'patterns': play.bank.length ~/ patternBytes};
     }
-    final (ids, proposed) = play.mapFaces(b);
+    final (ids, proposed) = timed(PlanStage.match, () => play.mapFaces(b));
     if (options['newRound'] == true) reset();
     // Keep learned sites comparable after a window or DPI change.
     final k = 900 / b.playWidth;
@@ -487,6 +499,19 @@ class _Game {
       'cards': cards,
       'pitch': pitch,
       'items': available,
+      // A newly occupied reserve can also be a move-out. Only offer a
+      // missed multi-pick revival with independent, visible button evidence.
+      if (old != null &&
+          oldHand.length <= 5 &&
+          oldReserve.isEmpty &&
+          reserve.length == 3 &&
+          hand.length == 4 &&
+          buttons.first == 1 &&
+          moveButton == 1 &&
+          correction == null &&
+          !override &&
+          !_reviveUncertain)
+        'moveStillLit': true,
       if (inferredRevival) 'inferredRevival': true,
       if (override) 'reviveOverride': true,
       if (uncertain) 'reviveUncertain': true,
@@ -502,7 +527,12 @@ class _Game {
       if (options['returned'] == true) 'returned': true,
       'colorFaces': colors.toList()..sort(),
     };
-    final output = engine.evaluate(input);
+    final output = timed(PlanStage.score, () => engine.evaluate(input));
+    if (output['comparison'] case final Map comparison) {
+      // The ID-to-pattern mapping is local to this observation. Export the
+      // small RGB samples with the warning without accepting new patterns.
+      comparison['samples'] = proposed;
+    }
     if (output.remove('restoredFrame') case final Map saved) {
       // Use only the last accepted observation while the new one is unclear.
       previous = {

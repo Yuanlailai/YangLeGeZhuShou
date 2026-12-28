@@ -19,6 +19,7 @@ globalThis.advise = message => {
         const round=new TemplateRound(setup.template,80);
         mode=setup.mode;
         const cloud={mode,lightningAllowance:setup.lightningAllowance};
+        if(setup.reviewV1)cloud.reviewV1=setup.reviewV1;
         history={round,original:{cloud,world:{colors:setup.colors}}};
         hint=new PlayHint(view,history);
     }else if(bonus){
@@ -66,6 +67,7 @@ void main(List<String> args) {
             'template',
             'mode',
             'colors',
+            'reviewV1',
             'lightningAllowance'
           ])
             key: game[key]

@@ -73,7 +73,7 @@ struct Proposals {
     }
     void state(const Public& p, float* out) {
         front.summary(p, out);
-        List x(out + G);
+        FeatureWriter<CG - G> x{out + G};
         const auto& d = planner.d;
         x(val(priors.score));
         x(val(priors.ceil[0]));
@@ -98,7 +98,7 @@ struct Proposals {
         x(p.items.shuffle && p.items.undo);
         x(p.undo >= 0 && p.tray.count[p.undoFace] == 1);
         x((d.n + p.tray.n) * 1.f / p.active);
-        x.end(CG - G);
+        x.finish();
     }
     // A narrow search for each first pick avoids inheriting scores from
     // a branch pruned or merged in the initial, wider search.
@@ -107,7 +107,7 @@ struct Proposals {
         const auto& a = d.t[j];
         const int i = a.site, f = a.f, l = p.tray.n;
         front.nodeFeatures(p, front.ix[i], out);
-        List x(out + A);
+        FeatureWriter<104> x{out + A};
         x(a.gain * .05f);
         x(i == best);
         x(i == defaultAction);
@@ -248,8 +248,8 @@ struct Proposals {
             x(paid);
         } else
             for (int k = 0; k < 36; k++) x(0);
-        x.end(104);
-        List y(out + A + 104);
+        x.finish();
+        FeatureWriter<CF - A - 104> y{out + A + 104};
         for (int k = 0; k < 5; k++) {
             const auto& z = b.track[k];
             y(z[0] > -1e6f);
@@ -257,7 +257,7 @@ struct Proposals {
             y(z[0] > -1e6f ? clip(.03f * (z[0] - score)) : -3);
             for (int j = 1; j < 12; j++) y(z[j] * .35f);
         }
-        y.end(CF - A - 104);
+        y.finish();
     }
 };
 } // namespace tiles::mapped

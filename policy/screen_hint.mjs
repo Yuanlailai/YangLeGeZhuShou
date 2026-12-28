@@ -144,6 +144,9 @@ export function createRunner(Session) {
     return input=>{
         log.windowed=!!input.windowed;
         delete input.windowed;
+        // This proof belongs only to a verified checkpoint event. Live
+        // observations must supply the actual intervening frame.
+        delete input.repeatTray;
         const restored=!game && !partial && log.restore(input);
         if(restored)game=restored;
         const result=recommend(input,Session);

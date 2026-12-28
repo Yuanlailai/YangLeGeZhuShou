@@ -61,10 +61,9 @@ class AssistantHome extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final compact = !desktop &&
-        MediaQuery.sizeOf(context).height -
-                MediaQuery.paddingOf(context).vertical <
-            610;
+    final height = MediaQuery.sizeOf(context).height -
+        MediaQuery.paddingOf(context).vertical;
+    final compact = desktop ? height < 560 || issue != null : height < 610;
     final content = Column(mainAxisSize: MainAxisSize.min, children: [
       _heading(context),
       SizedBox(height: compact ? 4 : 12),
@@ -84,6 +83,9 @@ class AssistantHome extends StatelessWidget {
       if (issue != null) ...[const SizedBox(height: 12), _error(issue!)],
       SizedBox(height: compact ? 8 : 14),
       _stats(compact),
+      SizedBox(height: compact ? 8 : 14),
+      ProjectShortcuts(
+          desktop: desktop, hasUpdate: hasUpdate, onUpdates: onUpdates),
     ]);
     return Scaffold(
         body: SafeArea(

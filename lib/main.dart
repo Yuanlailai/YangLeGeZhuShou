@@ -12,6 +12,7 @@ import 'engine.dart';
 import 'game_hints.dart';
 import 'game_window.dart';
 import 'home.dart';
+import 'live_timing.dart' show LiveTiming, LiveTrace;
 import 'mobile.dart';
 import 'pattern_preview.dart';
 import 'preview.dart';
@@ -194,6 +195,8 @@ class _ReviewState extends State<ReviewPage> {
   ScanResult? _position;
   Board? get _board => _position?.board;
   int? _liveId;
+  LiveTrace? _liveTrace;
+  Board? _processingBoard;
   final _stability = FrameStability();
   Timer? _timer;
   Timer? _moveWait;
@@ -256,15 +259,18 @@ class _ReviewState extends State<ReviewPage> {
   }
 
   Future<Map<String, dynamic>> _plan(Board b,
-      [Map<String, dynamic> options = const {}]) async {
+      [Map<String, dynamic> options = const {}, PlanProgress? progress]) async {
     // Also check on capture in case the device was asleep at midnight.
     if (_syncDay != null && _syncDay != mapDay(DateTime.now())) _syncMaps();
     return b.observed.isEmpty
         ? <String, dynamic>{}
-        : await _planner.send(b, {
-            if (_betweenBoards) 'returned': true,
-            ...options,
-          });
+        : await _planner.send(
+            b,
+            {
+              if (_betweenBoards) 'returned': true,
+              ...options,
+            },
+            progress);
   }
 
   // A published report owns its frame independently of the timer.
@@ -295,7 +301,7 @@ class _ReviewState extends State<ReviewPage> {
     });
   }
 
-  void _accept(ScanResult frame, {int? liveId}) {
+  void _accept(ScanResult frame, {int? liveId, LiveTiming? timing}) {
     final b = frame.board;
     final result = b.advice;
     // A stationary board may never produce another scan. Give a slide time
@@ -312,10 +318,10 @@ class _ReviewState extends State<ReviewPage> {
       // Keep only the accepted sample while waiting. A later grab could
       // already show another board when the user saves the diagnostic.
       if (_pendingMove?.frame == null) {
-        _pendingMove =
-            FrameIssue.describe('move', b).withPixels(b, frame.pixels);
+        _pendingMove = FrameIssue.describe('move', b)
+            .withPixels(b, frame.pixels, timing: timing);
       }
-      _moveWait ??= Timer(const Duration(seconds: 3), () {
+      _moveWait ??= Timer(Duration(seconds: _live == null ? 3 : 10), () {
         if (mounted && _reviewMove) setState(() => _issue = _pendingMove);
       });
     }
@@ -330,7 +336,7 @@ class _ReviewState extends State<ReviewPage> {
     _notice = '';
     _issue = _reviewMove
         ? _pendingMove
-        : FrameIssue.fromAdvice(b)?.withPixels(b, frame.pixels);
+        : FrameIssue.fromAdvice(b)?.withPixels(b, frame.pixels, timing: timing);
   }
 
   Future<void> _adjust([Map<String, dynamic> options = const {}]) async {
@@ -345,24 +351,29 @@ class _ReviewState extends State<ReviewPage> {
     final frame = _position!;
     final b = frame.board;
     final id = _liveId;
+    final trace = id == null ? null : LiveTrace.rescore(id);
     final version = _version;
     _hints.clear();
     setState(() => _manual = true);
     try {
-      final result = await _plan(b, options);
+      final result = await _plan(b, options, trace?.planning);
+      trace?.finish();
       if (!_current(version)) return;
       if (b.observed.isNotEmpty) b.apply(result);
       final needsImage =
           FrameIssue.awaitingPick(b) || FrameIssue.fromAdvice(b) != null;
       final original = needsImage ? await _forDiagnostic(frame, id) : frame;
-      if (_current(version)) _accept(original, liveId: id);
+      if (_current(version))
+        _accept(original,
+            liveId: id, timing: needsImage ? trace?.snapshot() : null);
     } catch (e) {
+      trace?.finish();
       if (!_current(version)) return;
       final original = await _forDiagnostic(frame, id);
       if (!_current(version)) return;
       _cancelMoveWait();
       _issue = FrameIssue.describe(e == 'patterns' ? 'patterns' : 'planner', b)
-          .withPixels(b, original.pixels);
+          .withPixels(b, original.pixels, timing: trace?.snapshot());
       _retirePosition();
     } finally {
       if (mounted) setState(() => _manual = false);
@@ -406,6 +417,8 @@ class _ReviewState extends State<ReviewPage> {
             if (_monitor) {
               setState(() {
                 _cancelMoveWait();
+                _liveTrace = null;
+                _processingBoard = null;
                 _version++;
                 _mobilePaused = call.arguments == true;
                 _setGameWaiting(!_mobilePaused);
@@ -417,10 +430,22 @@ class _ReviewState extends State<ReviewPage> {
               _setGameWaiting(true);
               setState(_waitForBoard);
             }
+          case 'liveDrawn':
+            final draw = call.arguments as Map;
+            if (_monitor && !_mobilePaused) {
+              _report?.recordDisplay(draw['id'] as int, draw['timing'] as Map);
+            }
           case 'liveWarning':
             if (_monitor && !_mobilePaused && mounted) {
               final warning = call.arguments as Map;
               final cause = warning['cause'] as String?;
+              final id = warning['id'] as int?;
+              final native = warning['timing'] as Map?;
+              final trace = _liveTrace?.id == id ? _liveTrace : null;
+              final timing = trace?.snapshot(native) ??
+                  (native != null && id != null
+                      ? LiveTrace.fromWarning(id, native)
+                      : null);
               setState(() {
                 _lastLiveWarning = warning['text'] as String;
                 if (cause == 'move') {
@@ -428,20 +453,32 @@ class _ReviewState extends State<ReviewPage> {
                       _liveId == warning['id'] &&
                       _pendingMove != null) {
                     _issue = _pendingMove;
+                    if (native != null)
+                      _report?.recordDisplay(_liveId!, native);
                   }
                 } else if (cause == 'overlay' || cause == 'timeout') {
                   // A failed attempt to display an existing error must not
                   // replace the original diagnosis and its captured image.
-                  if (_issue != null && cause == 'overlay') return;
-                  final b = _liveId == warning['id'] ? _board : null;
+                  if (_issue != null && cause == 'overlay') {
+                    if (id != null && native != null)
+                      _report?.recordDisplay(id, native);
+                    return;
+                  }
+                  final b = _liveId == id && id != null
+                      ? _board
+                      : trace != null
+                          ? _processingBoard
+                          : null;
                   final source = b ?? _captureSize(warning);
-                  _issue = FrameIssue.describe(cause!, source)
-                      .withPixels(source, warning['pixels'] as Uint8List?);
+                  _issue = FrameIssue.describe(cause!, source).withPixels(
+                      source, warning['pixels'] as Uint8List?,
+                      timing: timing);
                   _notice = '';
                 } else if (cause != null) {
                   _cancelMoveWait();
                   _retirePosition();
-                  _issue = FrameIssue.describe(cause, null);
+                  final issue = FrameIssue.describe(cause, null);
+                  _issue = timing == null ? issue : issue.withTiming(timing);
                   _notice = '';
                 }
               });
@@ -479,6 +516,8 @@ class _ReviewState extends State<ReviewPage> {
 
   void _startSession() {
     _version++;
+    _liveTrace = null;
+    _processingBoard = null;
     _cancelMoveWait();
     _lastLiveWarning = null;
     _mobilePaused = false;
@@ -492,6 +531,8 @@ class _ReviewState extends State<ReviewPage> {
 
   void _stopSession([String reason = '']) {
     _version++;
+    _liveTrace = null;
+    _processingBoard = null;
     _cancelMoveWait();
     _retirePosition();
     _mobilePaused = false;
@@ -608,11 +649,14 @@ class _ReviewState extends State<ReviewPage> {
     if (!_monitor || _mobilePaused || _manual || _sampling != null) return null;
     final version = _version;
     final id = packet['id'] as int;
+    final trace = _liveTrace = LiveTrace(id, packet['timing'] as Map?);
+    _processingBoard = null;
     final done = _sampling = Completer<void>();
     Board? b;
     Uint8List? pixels;
     try {
       b = Board(jsonDecode(packet['json'] as String));
+      _processingBoard = b;
       FrameIssue? problem;
       Map<String, dynamic>? result;
       if (b.valid && b.observed.isNotEmpty) {
@@ -620,16 +664,20 @@ class _ReviewState extends State<ReviewPage> {
           // Wait before planning can update the checkpoint or gallery.
           // The service invalidates this exact scan if the animation resumes.
           if (_planner.needsExtraSettle(b, _board)) {
+            trace.enter('settle');
             final stable = await _live?.invokeMethod<bool>('boardStable', id);
             if (!_current(version) || stable != true) return null;
           }
-          result = await _plan(b);
+          trace.enter('queue');
+          result = await _plan(b, const {}, trace.planning);
           if (!_current(version)) return null;
           b.apply(result);
           problem = FrameIssue.fromAdvice(b);
         } catch (e) {
           result = null;
           problem = FrameIssue.describe(e is String ? e : 'planner', b);
+        } finally {
+          trace.enter(null);
         }
       } else {
         problem = FrameIssue.describe(b.error, b);
@@ -638,13 +686,17 @@ class _ReviewState extends State<ReviewPage> {
       if (problem != null || FrameIssue.awaitingPick(b)) {
         // A static board may never emit another image. Secure the exact
         // frame before replying, even when the P04 timer is still pending.
+        trace.enter('confirm');
         pixels = await _errorPixels(id);
+        trace.enter(null);
         if (!_current(version) || pixels == null) return null;
       }
       if (result == null) {
-        return _liveFailure(problem!.withPixels(b, pixels));
+        return _liveFailure(
+            problem!.withPixels(b, pixels, timing: trace.snapshot()));
       }
-      _accept((board: b, pixels: pixels), liveId: id);
+      _accept((board: b, pixels: pixels),
+          liveId: id, timing: pixels != null ? trace.snapshot() : null);
       final hints = mobileHints(b, _limit);
       return {
         ...hints,
@@ -662,12 +714,18 @@ class _ReviewState extends State<ReviewPage> {
       };
     } catch (_) {
       if (!_current(version)) return null;
-      pixels ??= await _errorPixels(id);
+      if (pixels == null) {
+        trace.enter('confirm');
+        pixels = await _errorPixels(id);
+        trace.enter(null);
+      }
       if (!_current(version) || pixels == null) return null;
       final source = b ?? _captureSize(packet);
-      return _liveFailure(
-          FrameIssue.describe('scan', source).withPixels(source, pixels));
+      return _liveFailure(FrameIssue.describe('scan', source)
+          .withPixels(source, pixels, timing: trace.snapshot()));
     } finally {
+      trace.finish();
+      _processingBoard = null;
       _sampling = null;
       done.complete();
       if (mounted) setState(() {});
@@ -677,6 +735,8 @@ class _ReviewState extends State<ReviewPage> {
   // Leaving a board retires the overlay, not the confirmed game or its
   // checkpoint. No screen outside a game is made available for export.
   void _waitForBoard() {
+    _liveTrace = null;
+    _processingBoard = null;
     _cancelMoveWait();
     _hints.clear();
     _retirePosition();

@@ -3,15 +3,19 @@ import 'package:flutter/services.dart';
 import 'dart:ui' as ui;
 import 'round.dart';
 import 'engine.dart';
+import 'live_timing.dart';
 
 const images = MethodChannel('dev.huangrass.tiles/images');
 
 /// Only the problematic sample is kept. Never fall back to a later screen grab.
 class FrameIssue {
   FrameIssue(this.title, this.detail,
-      {this.code = 'R00', this.action = '', this.sample});
+      {this.code = 'R00', this.action = '', this.sample, this.timing});
   final String title, detail, code, action;
   final ScanResult? sample;
+  final LiveTiming? timing;
+  FrameIssue withTiming(LiveTiming value) => FrameIssue(title, detail,
+      code: code, action: action, sample: sample, timing: value);
   ScanResult? get frame => sample?.pixels == null ? null : sample;
   static const _waitNote = '已保留上次确认的进度。请暂停取牌，等助手自动核对。若仍未恢复，建议在游戏中重开一局。';
   static const _waitAction = '先等自动核对，仍未恢复请在游戏中重开';
@@ -100,7 +104,7 @@ class FrameIssue {
           code: 'P03', action: '未得到选牌结果，请稍后重试'),
       'overlay' => FrameIssue('无法显示悬浮提示', '已识别牌面，但标记未能显示在游戏上。',
           code: 'H01', action: '请检查悬浮窗权限'),
-      'timeout' => FrameIssue('提示更新超时', '尚未收到这次牌面识别或评分的结果。',
+      'timeout' => FrameIssue('提示更新超时', '等待提示更新已满 10 秒，请暂停后继续识别。',
           code: 'P05', action: '请暂停后继续识别'),
       'grab' => FrameIssue('游戏窗口没有返回画面', '请检查窗口是否被最小化或停止响应。', code: 'C01'),
       'blank' => FrameIssue('采集画面为空', '游戏窗口返回了黑屏或白屏。',
@@ -123,14 +127,17 @@ class FrameIssue {
     };
   }
 
-  FrameIssue withPixels(Board board, Uint8List? pixels) {
+  FrameIssue withPixels(Board board, Uint8List? pixels, {LiveTiming? timing}) {
     if (board.offBoard ||
         board.error == 'blank' ||
         pixels == null ||
         pixels.isEmpty ||
         pixels.length != board.width * board.height * 4) pixels = null;
     return FrameIssue(title, detail,
-        code: code, action: action, sample: (board: board, pixels: pixels));
+        code: code,
+        action: action,
+        sample: (board: board, pixels: pixels),
+        timing: timing ?? this.timing);
   }
 }
 

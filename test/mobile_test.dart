@@ -73,22 +73,26 @@ void main() {
     }
   });
 
-  testWidgets('only More shows the update dot and opens the update action',
+  testWidgets('home and More share the update action and show availability',
       (t) async {
     var checks = 0;
-    await t.pumpWidget(_dashboard());
+    await t.pumpWidget(_dashboard(onUpdates: () => checks++));
     final badge =
         find.ancestor(of: find.text('更多'), matching: find.byType(Badge));
     expect(t.widget<Badge>(badge).isLabelVisible, isFalse);
+    await t.tap(find.text('检查更新'));
+    expect(checks, 1);
     await t.pumpWidget(_dashboard(hasUpdate: true, onUpdates: () => checks++));
     expect(t.widget<Badge>(badge).isLabelVisible, isTrue);
+    await t.tap(find.text('发现新版本'));
+    expect(checks, 2);
     await t.tap(find.text('更多'));
     await t.pumpAndSettle();
-    expect(checks, 0);
+    expect(checks, 2);
     expect(t.getCenter(find.text('检查更新')).dy,
         lessThan(t.getCenter(find.text('版本说明')).dy));
     await t.tap(find.text('检查更新'));
-    expect(checks, 1);
+    expect(checks, 3);
   });
 
   testWidgets('troubleshooting expands answers and filters the Android topic',
@@ -102,8 +106,8 @@ void main() {
       await t.tap(find.text('疑难解答'));
       await t.pumpAndSettle();
       expect(find.byType(ExpansionTile), findsNWidgets(2));
-      expect(find.textContaining('选错窗口'),
-          desktop ? findsOneWidget : findsNothing);
+      expect(
+          find.textContaining('选错窗口'), desktop ? findsOneWidget : findsNothing);
       expect(find.textContaining('等待游戏画面'),
           desktop ? findsNothing : findsOneWidget);
       for (final (question, answer) in [
@@ -306,7 +310,8 @@ void main() {
         expect(find.text('更多').hitTestable(), findsOneWidget);
         expect(find.text('疑难解答').hitTestable(), findsOneWidget);
         expect(find.text('v$appVersion').hitTestable(), findsOneWidget);
-        expect(find.text('检查更新'), findsNothing);
+        expect(t.getTopLeft(find.text('检查更新')).dy,
+            greaterThan(t.getBottomLeft(find.text('本地图案')).dy));
         expect(find.text('分析牌局，推荐当前最优走法。').hitTestable(), findsOneWidget);
         expect(find.textContaining('截图需手动保存'), findsNothing);
         expect(find.text('请确认悬浮窗和屏幕共享权限。'),

@@ -1,4 +1,5 @@
 import {inferUnderlay} from './snapshot_projection.mjs';
+import {validPath} from './screen_gold_memory.mjs';
 
 function ordinaryBoard(player,input) {
     return player.session.mode==='ordinary' &&
@@ -195,17 +196,19 @@ const same=(a,b)=>a.length===b.length && a.every((x,i)=>x===b[i]);
 // Reconcile a set of previously visible picks, independently of the offered
 // route. The two screenshots identify the removed sites, not their order.
 // A legal tray ordering is a witness only. Do not synthesize skipped views.
-function trayWitness(from,to,removed) {
+function trayWitness(from,to,removed,reserve=null) {
     if(from.length>=7 || to.length>=7)return null;
     const net=Array(17).fill(0);
     for(const f of from)net[f]++;
     for(const c of removed)net[c.card.face]++;
     for(const f of to)net[f]--;
+    if(reserve)for(const f of reserve)net[f]--;
     if(net.some(n=>n<0||n%3))return null;
     const seen=new Set(),path=[];
     let budget=4096;
     function visit(mask,tray) {
-        if(!mask)return same(tray,to);
+        if(!mask)return reserve ? tray.length===7 && same(tray.slice(3),to) &&
+            same(tray.slice(0,3).sort(),reserve) : same(tray,to);
         const key=mask+':'+tray.join(',');
         if(seen.has(key)||--budget<0)return false;
         seen.add(key);
@@ -216,7 +219,7 @@ function trayWitness(from,to,removed) {
             if(tried&(1<<face))continue;
             tried|=1<<face;
             const next=insert(tray,face);
-            if(next.length>=7)continue;
+            if(next.length>=7 && !(reserve && mask===(1<<i)))continue;
             path.push({...step,tray});
             if(visit(mask^(1<<i),next))return true;
             path.pop();
@@ -227,20 +230,50 @@ function trayWitness(from,to,removed) {
     return visit((1<<removed.length)-1,from) ? path : null;
 }
 
-export function checkGap(game,input) {
+// Require the old path minus its first segment, translated to the new
+// centre. A lost stripe or a shift of the whole capture is insufficient.
+function measuredStep(c,t,pitch) {
+    const a=c.stack?.path, b=t.stack?.path;
+    if(!t.blind || t.reserve || !validPath(a) || !validPath(b) ||
+       c.stack.remaining!==a.length || t.stack.remaining!==b.length ||
+       a.length!==b.length+1)return false;
+    const [dx,dy]=a[1];
+    return Math.abs((t.x-c.x)/pitch-dx/8)<.035 &&
+        Math.abs((t.y-c.y)/pitch-dy/8)<.035 &&
+        b.every(([x,y],i)=>x+dx===a[i+1][0] && y+dy===a[i+1][1]);
+}
+
+export function checkGap(game,input,extended=false) {
     const old=game.frame?.view, s=game.session, h=game.history;
-    if(!old || game.simulating || input.spent?.length || input.confirmPick!=null || input.pendingShuffle ||
+    if(!old || game.simulating || input.confirmPick!=null || input.pendingShuffle ||
        input.victory || game.paid || h?.pendingReveal!=null ||
        s.mode!=='ordinary' || s.activeGold || s.world?.colors.known.size ||
        Math.abs(s.pitch-input.pitch)>4)return null;
+    const revive=extended && input.moveStillLit && s.items.revive && s.items.move_out &&
+        input.items.move_out && !input.reviveUncertain && !input.reviveOverride &&
+        !old.cards.some(c=>c.reserve) && input.tray.length===4 && old.tray.length<=5;
+    if(input.spent?.length && !(revive && input.spent.length===1 && input.spent[0]==='revive'))return null;
+    if(extended && (input.colorFaces?.length || s.detected || input.returned && !input.tray.length))return null;
     const special=c=>c.marked || c.gold!=null || c.face<1 || c.face>16 || c.stack?.bolts?.length;
     if(old.cards.some(special)||input.cards.some(special)||
        old.tray.includes(17)||input.tray.includes(17))return null;
     const dist=(a,b)=>Math.max(Math.abs(a.x-b.x),Math.abs(a.y-b.y))/s.pitch;
     const remaining=new Set(input.cards.filter(c=>!c.parents.length));
+    // Do not pre-empt the runner's empty-tray redeal checks.
+    if(extended && !input.tray.length &&
+       remaining.size>old.cards.filter(c=>!c.parents.length && !c.reserve).length+2)return null;
+    let reserve=null;
+    if(revive){
+        const row=[...remaining].filter(c=>c.reserve).sort((a,b)=>a.x-b.x);
+        if(row.length!==3 || row.some((c,i)=>c.blind || Math.abs(c.y-row[0].y)>.06*s.pitch ||
+           i && Math.abs((c.x-row[i-1].x)/s.pitch-1)>.35) ||
+           new Set(row.map(c=>Math.round(c.x/s.pitch))).size!==3)return null;
+        reserve=row.map(c=>c.face).sort();
+        for(const c of row)remaining.delete(c);
+    }
     const removed=[];
     const {v,index}=s.observation;
-    let anchors=0;
+    let anchors=0, extraProof=!!revive;
     for(const [i,c] of old.cards.entries()){
         if(c.parents.length)continue;
         const near=[...remaining].filter(t=>!!t.reserve===!!c.reserve && dist(t,c)<(c.blind ? .075 : .10));
@@ -249,10 +282,16 @@ export function checkGap(game,input) {
             const [t]=near;
             // A same-site replacement, recolour or lost stack edge needs
             // more evidence than the endpoints of an arbitrary gap.
-            if(t.face!==c.face || !!c.blind!==!!t.blind)return null;
+            if(!!c.blind!==!!t.blind)return null;
             remaining.delete(t);
-            if(!t.reserve)anchors++;
-            continue;
+            if(t.face===c.face){
+                if(extended && c.blind && (dist(t,c)>.035 ||
+                   c.stack?.remaining!==t.stack?.remaining || c.rim?.count!==t.rim?.count))return null;
+                if(!t.reserve && (!extended || !t.blind && dist(t,c)<.04))anchors++;
+                continue;
+            }
+            if(!extended || c.blind || c.reserve || dist(t,c)>=.04)return null;
+            extraProof=true;
         }
         const observed=v.cards[index.indexOf(i)];
         if(c.reserve || !observed?.ready || observed.face!==c.face)return null;
@@ -262,6 +301,13 @@ export function checkGap(game,input) {
     for(const {card:c} of removed){
         if(removed.some(t=>t.card!==c && dist(c,t.card)<.85))return null;
         if(!c.blind)continue;
+        if(extended && c.stack){
+            const next=[...remaining].filter(t=>measuredStep(c,t,s.pitch));
+            if(next.length!==1)return null;
+            remaining.delete(next[0]);
+            extraProof=true;
+            continue;
+        }
         // Only one measured shift and exactly one less edge is admissible.
         const dx=c.rim?.dx;
         if(!dx || !(c.rim.count>=2))return null;
@@ -279,8 +325,16 @@ export function checkGap(game,input) {
                 (Math.min(dx,dy)<.13 || Math.abs(Math.min(dx,dy)-.5)<.13);
         }))return null;
     }
-    const gap=trayWitness(old.tray,input.tray,removed);
+    // The fallback must add new evidence. Never retry a rejected ordinary
+    // gap with looser tray, anchor or map constraints.
+    if(extended && (!extraProof || revive && removed.length!==7-old.tray.length))return null;
+    const gap=trayWitness(old.tray,input.tray,removed,reserve);
     if(!gap)return null;
+    // An intervening ambiguous pick is still evidence of tray order.
+    // Don't turn a contradictory pair of observations into a new history.
+    if(extended && game.pendingRepeat &&
+       (!game.pendingRepeat.candidates.includes(gap[0].card) ||
+        !same(game.pendingRepeat.tray,gap[1].tray)))return null;
     let frame;
     if(game.matched){
         const taken=new Set(game.round.taken);
@@ -296,6 +350,10 @@ export function checkGap(game,input) {
             for(const {card} of gap)test.confirm(card);
             if(h?.original && copy(h,{round:test}).missingReveals(input).length)return null;
         }
+    }
+    if(revive){
+        const last=gap.at(-1);
+        return {gap,frame,item:'revive',hand:insert(last.tray,last.card.face)};
     }
     return {gap,frame};
 }

@@ -3,10 +3,13 @@ import 'dart:io';
 import 'dart:isolate';
 import 'package:flutter/services.dart';
 import 'game_window.dart' show windowIsOpen;
+import 'live_timing.dart';
 import 'patterns.dart' show ColorLearning;
 import 'policy_runtime.dart';
 import 'session.dart';
 import 'round.dart';
+
+export 'live_timing.dart' show PlanStage, PlanProgress;
 
 // A single worker serializes the windows' scores and shared pattern updates.
 // It receives board observations, never the captured pixels.
@@ -77,7 +80,10 @@ class Planner {
                 window: opts['window'] as WindowKey?,
                 victory: opts['victory'] == true,
                 clearPatterns: opts['clearPatterns'] == true)
-            : play.analyze(b, opts);
+            : play.analyze(b, opts,
+                progress: message[3] == true
+                    ? (stage, ms) => reply.send((stage, ms))
+                    : null);
         reply.send({...result, '_bank': play.bank});
       } catch (e) {
         final retry = e == 'patterns' || e == 'motion';
@@ -88,7 +94,7 @@ class Planner {
   }
 
   Future<Map<String, dynamic>> send(Board? b,
-      [Map<String, dynamic> options = const {}]) async {
+      [Map<String, dynamic> options = const {}, PlanProgress? progress]) async {
     final port = await (_start ??= _init());
     final reply = ReceivePort();
     try {
@@ -96,8 +102,16 @@ class Planner {
         port.send(cloudMaps ?? <String, dynamic>{});
         _sentMaps = cloudMaps;
       }
-      port.send([reply.sendPort, b, options]);
-      final answer = await reply.first.timeout(const Duration(seconds: 26));
+      port.send([reply.sendPort, b, options, progress != null]);
+      // Stage notifications and the verdict are ordered on this request's
+      // port. Keep one safety deadline even if the worker sends progress.
+      final answer = await reply.firstWhere((event) {
+        if (event case (PlanStage stage, int? ms)) {
+          progress?.call(stage, ms);
+          return false;
+        }
+        return true;
+      }).timeout(const Duration(seconds: 26));
       if (answer is String) throw answer;
       final map = Map<String, dynamic>.from(answer as Map);
       _bank = map.remove("_bank") as Uint8List?;

@@ -12,6 +12,7 @@ import {rememberColumns,review} from './template_review.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap} from './snapshot_sequence.mjs';
+import {repeatCandidates,singleBoardSource,followRepeat,comparePicks} from './pick_recovery.mjs';
 
 const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
@@ -225,7 +226,9 @@ class PlaySession extends ManualSession {
 export class PlayHint extends HintSession {
     constructor(input,history=null) {
         super(input,history,PlaySession);
-        const mode=history?.original?.cloud?.mode??input.resumeMode;
+        const cloud=history?.original?.cloud;
+        const mode=cloud?.mode??input.resumeMode;
+        if(cloud?.mode==='ordinary')this.session.reviewV1=cloud.reviewV1;
         if(mode==='color' || mode==='gold')this.session.detected=mode;
     }
     mayRecolor(old,now,pick,item,input){
@@ -433,7 +436,17 @@ class SnapshotHint extends PlayHint {
             this.awaitingMove=false;
             return group;
         }
-        return this.awaitingMove ? null : this.lateReveal(input);
+        const late=this.awaitingMove ? null : this.lateReveal(input);
+        if(late || !this.frame)return late;
+        // All original checks have failed. Probes never mutate the verified
+        // round, and a pending choice alone cannot authorize a pick.
+        const recovered=checkGap(this,input,true) ??
+            followRepeat(this,input,this.pendingRepeat) ??
+            (this.awaitingMove && singleBoardSource(this,input,repeatCandidates(this,input)));
+        if(!recovered)return null;
+        this.awaitingMove=false;
+        if(recovered.repeatTray)input.repeatTray=recovered.repeatTray;
+        return recovered;
     }
 
     lateReveal(input){
@@ -479,6 +492,7 @@ class SnapshotHint extends PlayHint {
     advise(input,won=false){
         const result=super.advise(input,won);
         if(result){
+            this.pendingRepeat=null;
             if(this.history?.pendingReveal!=null)
                 result.risk='一处变色牌仍被遮挡，先按可见牌评分，确认后再保存地图。';
             this.verified=result;
@@ -488,6 +502,11 @@ class SnapshotHint extends PlayHint {
 
     retry(input){
         const old=this.frame?.view;
+        const repeats=this.awaitingMove ? repeatCandidates(this,input) : null;
+        // A failed retry cannot erase an intervening tray observation.
+        // A confirmed frame, scene change or tool action ends the probe.
+        if(repeats || input.returned || input.spent?.length || input.pendingShuffle)
+            this.pendingRepeat=repeats;
         const missing=old?.cards.filter(c=>!c.parents.length && !input.cards.some(n=>
             !n.parents.length && c.reserve===n.reserve &&
             Math.max(Math.abs(c.x-n.x),Math.abs(c.y-n.y))<this.session.pitch*.1)).length;
@@ -496,6 +515,7 @@ class SnapshotHint extends PlayHint {
         return {...this.verified,steps:this.steps,verifiedSteps:this.steps,outOfSync:true,
             index:null,item:null,usedItem:null,scores:input.cards.map(()=>null),scoreMode:null,
             previousCount,missing,awaitingColor,previousTrayCount:old?.tray.length,
+            comparison:old ? comparePicks(this,input,repeats) : null,
             awaitingMove:this.awaitingMove,
             risk:this.awaitingMove ? '等待牌面稳定，自动核对取牌。' :
                 awaitingColor ? '变色牌还在变化，暂时无法确认上一步。' :

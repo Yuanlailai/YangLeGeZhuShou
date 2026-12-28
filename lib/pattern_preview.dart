@@ -106,13 +106,13 @@ class PatternPreview extends StatelessWidget {
                 color: const Color(0xfff2f5f2),
                 borderRadius: BorderRadius.circular(12)),
             child: learned
-                ? CustomPaint(painter: _SamplePainter(bank, index))
+                ? CustomPaint(painter: PatternPainter(bank, index))
                 : const Icon(Icons.remove_rounded, color: Color(0xffc1cec6))),
       );
 }
 
-class _SamplePainter extends CustomPainter {
-  const _SamplePainter(this.bank, this.index);
+class PatternPainter extends CustomPainter {
+  const PatternPainter(this.bank, this.index);
   final Uint8List bank;
   final int index;
 
@@ -132,6 +132,6 @@ class _SamplePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_SamplePainter old) =>
+  bool shouldRepaint(PatternPainter old) =>
       old.bank != bank || old.index != index;
 }

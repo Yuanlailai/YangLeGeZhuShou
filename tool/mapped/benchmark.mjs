@@ -7,6 +7,7 @@ import {resolve} from 'node:path';
 import {pathToFileURL} from 'node:url';
 import {parseArgs} from 'node:util';
 import {Worker,isMainThread,parentPort,workerData} from 'node:worker_threads';
+import {ordinaryPlans,twinPlans} from '../../policy/review_profiles.mjs';
 
 const json=path=>JSON.parse(readFileSync(path,'utf8'));
 const local=path=>pathToFileURL(resolve(path)).href;
@@ -19,9 +20,12 @@ async function main(){
         maps:{type:'string'},keys:{type:'string'},policy:{type:'string',default:'policy'},
         addon:{type:'string'},world:{type:'string'},game:{type:'string',default:'experiments/math-policy/game.mjs'},
         count:{type:'string'},seed:{type:'string'},out:{type:'string'},
-        jobs:{type:'string',default:'1'},frames:{type:'boolean',default:false}
+        jobs:{type:'string',default:'1'},frames:{type:'boolean',default:false},
+        review:{type:'string'},measure:{type:'boolean',default:false}
     }});
     const {maps,out,world,addon,policy}=values;
+    if(values.review)check(!world && addon && (ordinaryPlans.includes(values.review)||twinPlans.includes(values.review)),
+        'Review selection requires a complete ordinary template and native reviewer');
     check(maps&&out&&values.keys&&values.seed&&values.count,'Need --maps --keys --seed --count --out');
     check(!existsSync(out),'Output already exists');
     const keys=values.keys.split(','),catalog=json(maps);
@@ -159,7 +163,7 @@ function special(game,rules,key,fixture){
 }
 
 async function simulate(){
-    const {maps,keys,world,game,policy,addon,frames,seed,count,worker,workers}=workerData;
+    const {maps,keys,world,game,policy,addon,frames,seed,count,worker,workers,review,measure}=workerData;
     const catalog=json(maps);
     const dailyRules=await import(local(game));
     const extra=world?await import(local(world)):null;
@@ -181,15 +185,18 @@ async function simulate(){
     const {TemplateRound}=await import(local(resolve(policy,'screen_template.mjs')));
     const {PlayHint}=await import(local(resolve(policy,'screen_strategy.mjs')));
     const {WorldPlan}=await import(local(resolve(policy,'screen_world.mjs')));
+    const selection=review?await import(local(resolve(policy,'template_review.mjs'))):null;
     for(const key of keys){
         const layout=extra?special(dailyRules,extra,key,catalog[key]):daily(dailyRules,catalog[key]);
         const {template,mode,colors=[],lightningAllowance}=layout;
         const size=template.length;
+        const reviewV1=review?{layout:selection.layoutKey(template,80),plan:review}:null;
         check(size%3===0&&size>0,'Expected a full deck');
         for(let j=worker;j<count;j+=workers){
             const id=seed+j+Number(world?key.slice(1):key)*37403;
             const sim=layout.deal(id),round=new TemplateRound(template,80);
             const history={round,original:{cloud:{mode,lightningAllowance},world:{colors}}};
+            if(reviewV1)history.original.cloud.reviewV1=reviewV1;
             let view=sim.observe();
             const hint=new PlayHint(view,history);
             function start(prior){
@@ -204,10 +211,16 @@ async function simulate(){
             let s=start(history);
             checked=changed=0;
             const result={id,tape:[]};
+            if(measure)result.times=[];
             if(frames)Object.assign(result,{template,mode,colors,lightningAllowance,frames:[]});
+            if(frames && reviewV1)result.reviewV1=reviewV1;
             while(sim.left){
                 check(result.tape.length<size+14,'Too many actions');
+                const start=measure?performance.now():0;
                 const action=s.decide(view,[]);
+                if(measure)result.times.push(Math.round((performance.now()-start)*1000));
+                if(review && result.tape.length===0)
+                    check(selection.ordinaryPlan(s)===review,'Ineligible review policy on '+key);
                 const matched=mode==='ordinary'?s.mappedOrdinary:mode==='color'?s.mappedColor:
                     result.bonus?s.remaining?.template:s.complete&&s.round.slots;
                 check(matched,'Lost template '+key+'/'+id);

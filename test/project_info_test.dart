@@ -12,7 +12,71 @@ const _gift = 'assets/wechat-appreciation.jpg';
 
 void _ignoreUpdates() {}
 
+// Exercise both packaging options without requiring the private JPEG in CI.
+class _ShortcutAssets extends CachingAssetBundle {
+  _ShortcutAssets({required this.withGift});
+  final bool withGift;
+
+  @override
+  Future<ByteData> load(String key) async {
+    if (key == 'AssetManifest.bin') {
+      return const StandardMessageCodec().encodeMessage({
+        if (withGift)
+          _gift: [
+            {'asset': _gift}
+          ],
+      })!;
+    }
+    return rootBundle.load(key == _gift ? 'assets/app_icon.png' : key);
+  }
+}
+
 void main() {
+  testWidgets('without a code the update shortcut occupies the whole row',
+      (t) async {
+    var checks = 0;
+    await t.pumpWidget(DefaultAssetBundle(
+        bundle: _ShortcutAssets(withGift: false),
+        child: MaterialApp(
+            home: Scaffold(
+                body: ProjectShortcuts(
+                    desktop: true,
+                    hasUpdate: false,
+                    onUpdates: () => checks++)))));
+    await t.pumpAndSettle();
+    expect(find.text('赞赏作者'), findsNothing);
+    expect(t.getSize(find.byType(OutlinedButton)).width,
+        t.getSize(find.byType(ProjectShortcuts)).width);
+    await t.tap(find.text('检查更新'));
+    expect(checks, 1);
+  });
+
+  for (final desktop in [true, false]) {
+    testWidgets('support shortcut opens the WeChat code (desktop=$desktop)',
+        (t) async {
+      await t.pumpWidget(DefaultAssetBundle(
+          bundle: _ShortcutAssets(withGift: true),
+          child: MaterialApp(
+              home: Scaffold(
+                  body: ProjectShortcuts(
+                      desktop: desktop,
+                      hasUpdate: false,
+                      onUpdates: _ignoreUpdates)))));
+      await t.pumpAndSettle();
+      expect(
+          t.getCenter(find.text('赞赏作者')).dy, t.getCenter(find.text('检查更新')).dy);
+      expect(find.image(const AssetImage(_gift)), findsNothing);
+      await t.tap(find.text('赞赏作者'));
+      await t.pumpAndSettle();
+      expect(find.text('微信赞赏'), findsOneWidget);
+      expect(find.image(const AssetImage(_gift)), findsOneWidget);
+      expect(find.text('保存到相册'), desktop ? findsNothing : findsOneWidget);
+      await t.tap(find.byTooltip('关闭'));
+      await t.pumpAndSettle();
+      expect(find.text('检查更新').hitTestable(), findsOneWidget);
+    });
+  }
+
   testWidgets('More and Back keep the selected score range', (t) async {
     t.view.devicePixelRatio = 1;
     t.view.physicalSize = const Size(340, 510);
@@ -37,7 +101,7 @@ void main() {
     await t.pumpAndSettle();
     await t.tap(find.text('返回'));
     await t.pumpAndSettle();
-    expect(find.text('检查更新'), findsNothing);
+    expect(find.text('检查更新').hitTestable(), findsOneWidget);
     expect(find.text('疑难解答'), findsOneWidget);
     expect(
         t

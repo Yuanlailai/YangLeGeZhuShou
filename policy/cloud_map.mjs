@@ -48,6 +48,7 @@ export function attachCloud(history,view) {
     // A checkpoint can resume this exact template. Never replace the
     // independently learned manual-v1 file with a downloaded layout.
     const cloud={kind,date:maps.date,mode:map.mode};
+    if(map.mode==='ordinary' && map.reviewV1)cloud.reviewV1=map.reviewV1;
     if(map.mode==='gold')cloud.lightningAllowance=map.lightningAllowance;
     history.original={version:1,rounds:1,anchor:history.anchor,layout:round.slots,
         world:{colors:map.colors},cloud};

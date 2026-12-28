@@ -1,23 +1,150 @@
+import {ordinaryPlans,profiles,twinPlans} from './review_profiles.mjs';
+
 // Compare visible first picks on the same possible continuations.
 // A template carries geometry only. Never pass frame pixels, cloud IDs,
 // unobserved faces or the locations of covered lightning timers.
-const layouts=new WeakMap(), recent=new WeakMap();
+const layouts=new WeakMap(), recent=new WeakMap(), pileTypes=new WeakMap();
+const plans=new WeakMap();
 // Layout and word offsets mirror native/mapped/engine.hpp. The state holds
 // up to six reserve entries after the board, regardless of its size.
 const maxSlots=320, header=64, present=256, rotating=512, selectable=1024;
 // Give items separate codes. A reserve card may already have a negative ID.
 const items=['revive','move_out','undo','shuffle'], itemBase=-101;
 
-function geometry(slots,pitch){
+// Inspect the middle of the deep piles. The loose top layer can connect
+// otherwise independent groups, while the bottom layers can split them.
+// Use only the immediate blocking edges of the complete template.
+function twoInterlockedPiles({sequence,parents,children}){
+    const n=sequence.length;
+    const depth=new Uint16Array(n), height=new Uint16Array(n);
+    for(let i=0;i<n;i++){
+        for(const j of parents[i])depth[i]=Math.max(depth[i],depth[j]+1);
+    }
+    for(let i=n-1;i>=0;i--){
+        for(const j of children[i])height[i]=Math.max(height[i],height[j]+1);
+    }
+    const core=new Set();
+    for(let i=0;i<n;i++){
+        if(sequence[i][2]!==2 && depth[i]>=6 && height[i]>=5)core.add(i);
+    }
+    let groups=0;
+    for(const start of core){
+        if(++groups>2)return false;
+        const pending=[start];
+        let size=0,junctions=0;
+        while(pending.length){
+            const i=pending.pop();
+            if(!core.delete(i))continue;
+            size++;
+            if(parents[i].length>=2 && children[i].length>=2)junctions++;
+            for(const j of parents[i])if(core.has(j))pending.push(j);
+            for(const j of children[i])if(core.has(j))pending.push(j);
+        }
+        if(size<20 || junctions<6)return false;
+    }
+    return groups===2;
+}
+
+export function interlockedPiles(shape){
+    if(!pileTypes.has(shape))pileTypes.set(shape,twoInterlockedPiles(shape));
+    return pileTypes.get(shape);
+}
+
+// On a fitted template the tray pitch can differ slightly from the
+// spacing of the tiles. Recover the common eighth-tile unit only if all
+// coordinates agree and the scale stays within the template tolerance.
+function fittedPitch(slots,pitch){
+    let span=0,steps=0;
+    for(let axis=0;axis<2;axis++){
+        const values=[...new Set(slots.map(q=>q[axis]))].sort((a,b)=>a-b);
+        for(let i=1;i<values.length;i++){
+            const d=values[i]-values[i-1], k=Math.round(d*8/pitch);
+            if(k<1 || k>10)continue;
+            span+=d;
+            steps+=k;
+        }
+    }
+    const unit=span/steps;
+    if(!Number.isFinite(unit) || Math.abs(8*unit-pitch)>.04*pitch)return pitch;
+    for(const slot of slots)for(let axis=0;axis<2;axis++){
+        const delta=(slot[axis]-slots[0][axis])/unit;
+        if(Math.abs(delta-Math.round(delta))>1e-5)return pitch;
+    }
+    return 8*unit;
+}
+
+// A stable lookup key, not a date or a face ID. The same template may be
+// fitted at different pixel scales or origins, including after a resume.
+export function layoutKey(slots,pitch){
+    const unit=fittedPitch(slots,pitch)/8;
+    const [x,y]=slots[0];
+    let a=0x811c9dc5,b=0x9e3779b9;
+    const mix=value=>{
+        a=Math.imul(a^value,16777619);
+        b=Math.imul(b+value,0x85ebca6b)^(b>>>13);
+    };
+    for(const [u,v,blind,above] of slots){
+        const dx=(u-x)/unit,dy=(v-y)/unit;
+        if(!(Math.abs(dx-Math.round(dx))<1e-5 && Math.abs(dy-Math.round(dy))<1e-5))return null;
+        mix(Math.round(dx));mix(Math.round(dy));mix(+blind);mix(above.length);
+        for(const i of above)mix(i);
+    }
+    return [slots.length,a>>>0,b>>>0].join('-');
+}
+
+// Only an exact layout match can override the structural default. A deep
+// opening is never allowed on an unrelated board, even with a stale file.
+export function ordinaryPlan(session){
+    const slots=session.round.slots;
+    if(plans.has(session.round))return plans.get(session.round);
+    const options=interlockedPiles(session.base.memory.shape)?twinPlans:ordinaryPlans;
+    const hint=session.reviewV1;
+    let plan=options[0];
+    if(hint || profiles.size){
+        const key=layoutKey(slots,session.pitch);
+        if(key && hint?.layout===key && options.includes(hint.plan))plan=hint.plan;
+        else if(key && options.includes(profiles.get(key)))plan=profiles.get(key);
+    }
+    plans.set(session.round,plan);
+    return plan;
+}
+
+// Check only immediately selectable faces. At five occupied slots a
+// triple must use a held card. At six it needs a held pair. The native
+// search still checks longer, guaranteed routes before spending an item.
+export function needsReview(v,active){
+    const n=v.tray.length,t=v.items;
+    if(n<4 || n>6 || active<21 || active>165 ||
+       !(t.move_out || t.revive || t.shuffle || (t.undo && v.undo!=null)))return false;
+    let singles=0,pairs=0;
+    for(const f of v.tray){
+        const bit=1<<f;
+        pairs|=singles&bit;
+        singles|=bit;
+    }
+    const allowed=n===6?pairs:n===5?singles:-1;
+    if(!allowed)return true;
+    for(const c of v.cards){
+        if(c.forecast || !c.ready || !c.face)continue;
+        const bit=1<<c.face;
+        if(bit & pairs & allowed)return false;
+        pairs|=singles&bit;
+        singles|=bit;
+    }
+    return true;
+}
+
+function geometry(slots,pitch,interlocked){
     const cached=layouts.get(slots);
-    if(cached?.pitch===pitch)return cached.data;
+    if(cached?.pitch===pitch && cached.interlocked===interlocked)return cached.data;
+    const scale=interlocked?fittedPitch(slots,pitch):pitch;
     const [x,y]=slots[0],words=[slots.length];
     for(const [u,v,blind,above] of slots){
-        words.push(Math.round((u-x)*8/pitch),Math.round((v-y)*8/pitch),
+        words.push(Math.round((u-x)*8/scale),Math.round((v-y)*8/scale),
             Number(blind),above.length,...above);
     }
     const data=new Int32Array(words);
-    layouts.set(slots,{pitch,data});
+    layouts.set(slots,{pitch,interlocked,data});
     return data;
 }
 
@@ -39,12 +166,24 @@ export function review(session,v,pick){
     const active=paid?session.remaining.total-session.cleared:v.active;
     if(!slots||slots.length>maxSlots||active<18||active>285)return pick;
     if(!session.mappedOrdinary && active>213)return pick;
-    const compareItems=!lightning&&!v.items.revive&&v.items.shuffle&&v.tray.length>=4;
+    const plan=session.mappedOrdinary?ordinaryPlan(session):'regular';
+    const fitted=plan==='twin'||plan==='opening';
+    // Rescue limits the switch to a proposed item or the last chances
+    // after both transfers. Do not run a second solver to find this out.
+    const pressure=plan==='pressure'||(!v.items.revive && (plan==='late'||
+        (plan==='rescue' && (typeof pick!=='number'||!v.items.move_out))));
+    const interlocked=plan==='twin'||(plan==='opening' && active>165)||
+        (pressure && needsReview(v,active));
+    // The native review checks the remaining items and actual tray routes.
+    // Keep the ordinary late-shuffle rule independent of this layout.
+    const compareItems=!lightning && v.tray.length>=4 &&
+        ((!v.items.revive && v.items.shuffle) || (interlocked && active>=21 && active<=165));
     if(typeof pick!=='number'&&(!compareItems||!items.includes(pick)))return pick;
 
     const m=session.base.memory,state=new Int32Array(header+maxSlots+6);
     state[0]=session.mappedColor?1:paid||lightning?2:0;
     state[57]=v.collected??0;
+    state[59]=interlocked?1:0;
     state[1]=active;
     state[3]=Number(!!paid);
     for(let k=0;k<items.length;k++)if(v.items[items[k]])state[4]|=1<<k;
@@ -113,7 +252,8 @@ export function review(session,v,pick){
     }
     state[8]=idOf(v.lastUndo);
 
-    const layout=geometry(slots,session.pitch),last=recent.get(session);
+    // A pressure decision changes only this request, never the layout.
+    const layout=geometry(slots,session.pitch,fitted),last=recent.get(session);
     const same=last?.layout===layout&&state.every((value,i)=>value===last.state[i]);
     const choice=same?last.choice:solver(layout.buffer,state.buffer);
     if(!same)recent.set(session,{layout,state,choice});

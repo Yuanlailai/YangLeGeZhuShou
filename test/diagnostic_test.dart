@@ -28,6 +28,71 @@ Board scene(
     }, client: 17, capturedAt: time);
 
 void main() {
+  for (final repeat in [true, false]) {
+    testWidgets(
+        'pick comparison freezes both trays and highlighted sites, repeat=$repeat',
+        (t) async {
+      final sample = Uint8List(768);
+      for (int i = 0; i < sample.length; i += 3) {
+        sample.setRange(i, i + 3, [33, 67, 180]);
+      }
+      final tiles = [
+        [180, 360, 1, 'board'],
+        [450, 540, 1, 'board']
+      ];
+      final comparison = {
+        'pitch': 90,
+        'before': tiles,
+        'after': repeat ? tiles : tiles.sublist(1),
+        'beforeTray': [1],
+        'afterTray': [1, 1],
+        'lost': repeat ? [] : [tiles.first],
+        'revealed': [],
+        'candidates': repeat ? tiles : [],
+        'samples': sample,
+        'reason': repeat ? 'repeat' : 'board'
+      };
+      final board = Board({
+        'w': 900,
+        'h': 1600,
+        'trayY': 1315,
+        'error': '',
+        'cards': [
+          [450, 540, 90, 1, 0]
+        ],
+        'hand': [1, 1]
+      })
+        ..apply({
+          'comparison': comparison,
+          'outOfSync': true,
+          'awaitingMove': repeat
+        });
+      final issue = repeat
+          ? FrameIssue.describe('move', board)
+          : FrameIssue.fromAdvice(board)!;
+      final report = Diagnostic(issue.withPixels(board, null), {}, 1);
+      expect(report.facts, contains(repeat ? '2 处同图案' : '1 处原牌消失'));
+      tiles.clear();
+      board.advice.clear();
+      sample.fillRange(0, sample.length, 0);
+      await t.runAsync(() async {
+        final codec = await ui.instantiateImageCodec(await report.encode());
+        final image = (await codec.getNextFrame()).image;
+        final data = (await image.toByteData())!;
+        int blue = 0, highlight = 0;
+        for (int i = 0; i < data.lengthInBytes; i += 4) {
+          final color = data.getUint32(i);
+          if (color == 0x2143b4ff) blue++;
+          if (color == (repeat ? 0xffd472ff : 0xff967dff)) highlight++;
+        }
+        expect(blue, greaterThan(4000));
+        expect(highlight, greaterThan(100));
+        image.dispose();
+        codec.dispose();
+      });
+    });
+  }
+
   testWidgets(
       'diagnostic appends text below the exact failure and freezes counters',
       (t) async {

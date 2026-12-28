@@ -57,8 +57,9 @@ class _Inline extends Planner {
 
   @override
   Future<Map<String, dynamic>> send(Board? board,
-          [Map<String, dynamic> options = const {}]) async =>
-      play.analyze(board!, options);
+          [Map<String, dynamic> options = const {},
+          PlanProgress? progress]) async =>
+      play.analyze(board!, options, progress: progress);
 
   @override
   void close() {
@@ -86,6 +87,30 @@ void main() {
     expect(auto.sameAs(recycled), isFalse);
     expect(play.analyze(recycled, {})['verifiedSteps'], 0);
     expect(play.analyze(_at(a, 1), {})['verifiedSteps'], 1);
+  });
+
+  testWidgets(
+      'worker reports separate match and score intervals on the request port',
+      (t) async {
+    await t.runAsync(() async {
+      final planner = Planner(memoryOnly: true);
+      final events = <(PlanStage, int?)>[];
+      try {
+        final result = await planner.send(
+            _at(a, 0), const {}, (stage, ms) => events.add((stage, ms)));
+        expect(result['verifiedSteps'], 0);
+        expect(events.map((e) => (e.$1, e.$2 != null)), [
+          (PlanStage.match, false),
+          (PlanStage.match, true),
+          (PlanStage.score, false),
+          (PlanStage.score, true)
+        ]);
+        expect(events[1].$2, greaterThanOrEqualTo(0));
+        expect(events[3].$2, greaterThanOrEqualTo(0));
+      } finally {
+        planner.close();
+      }
+    });
   });
 
   testWidgets(

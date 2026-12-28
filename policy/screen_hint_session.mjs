@@ -13,7 +13,7 @@ const observationKey = input => JSON.stringify([input.cards,input.tray,input.ite
     input.undoFace,input.pendingShuffle,input.rules,input.colorFaces,input.reviveUncertain,
     input.reviveUncertain && input.dimmedItems]);
 
-function insert(tray,face) {
+export function insert(tray,face) {
     const i=tray.indexOf(face);
     if (i<0) return [...tray,face];
     if (tray.lastIndexOf(face)!==i) return tray.filter(f=>f!==face);
@@ -177,12 +177,16 @@ export class ManualSession extends OpeningSession {
             this.confirm();
         }
     }
-    commitGroup(steps) {
-        // All these cards were available together. Use one legal tray path
-        // for inventory accounting, never for underlay or undo inference.
+    commitGroup(steps,item,hand) {
+        // Use a verified tray path for inventory accounting. Only a proven
+        // second layer can change the set of cards within the group.
         const view=this.observation.v;
-        for(const {id,card,tray} of steps){
-            this.pending={v:{...view,tray},a:id,card};
+        for(const {id,card,tray,cards=view.cards} of steps){
+            this.pending={v:{...view,tray,cards},a:id,card};
+            this.confirm();
+        }
+        if(item){
+            this.pending={v:{...view,tray:hand},a:item};
             this.confirm();
         }
         this.resume(null,false);
@@ -494,7 +498,7 @@ export class HintSession {
             s.resume(previous,input.pendingShuffle);
         }
         if(gap){
-            s.commitGroup(gap);
+            s.commitGroup(gap,item,hand);
             this.steps+=gap.length;
             this.beforePick=this.picked=null;
             if(this.history)this.history.grouped=true;

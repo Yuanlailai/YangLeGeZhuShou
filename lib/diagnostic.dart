@@ -5,8 +5,12 @@ import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'engine.dart';
 import 'failure.dart';
-import 'patterns.dart' show patternCapacity;
+import 'live_timing.dart';
+import 'pattern_preview.dart' show PatternPainter;
+import 'patterns.dart' show patternBytes, patternCapacity;
 import 'updates.dart' show appName, appVersion;
+
+part 'pick_comparison.dart';
 
 // Freeze the counters with the failing sample. Never consult a later board,
 // grab a replacement image, or include exception strings or window handles.
@@ -14,16 +18,27 @@ class Diagnostic {
   Diagnostic(this.issue, Map<String, dynamic> stats, int? patterns,
       {String? system, String? resolution})
       : time = DateTime.now(),
+        _timing = issue.timing,
         system = system ?? (Platform.isAndroid ? 'Android' : 'Windows'),
         resolution = issue.sample == null
             ? resolution
             : '${issue.sample!.board.width}×${issue.sample!.board.height}' {
     final b = issue.sample?.board;
+    if (b != null &&
+        b.valid &&
+        !b.offBoard &&
+        (issue.code == 'P01' || issue.code == 'P04')) {
+      _comparison = _PickComparison.read(b.advice['comparison']);
+    }
     final cloud = stats['cloudMap'];
     final steps = stats['verifiedSteps'];
     final count = patterns ?? stats['patterns'];
     final geometry = [
-      if (b != null && !b.offBoard && b.error != 'blank') ...[
+      if (b != null &&
+          !b.offBoard &&
+          b.error != 'blank' &&
+          !(b.error == 'scan' &&
+              (issue.code == 'P05' || issue.code == 'H01'))) ...[
         if (b.trayY > 0) '底槽 Y=${b.trayY} · 宽 ${b.trayWidth}' else '未定位底槽',
         if (b.valid)
           '底槽 ${b.hand.length} / 7 · 明牌 ${b.tiles.length}'
@@ -44,7 +59,7 @@ class Diagnostic {
       else if (steps is int)
         '未匹配云地图',
     ];
-    facts = [geometry, progress]
+    _facts = [geometry, progress]
         .where((group) => group.isNotEmpty)
         .map((group) => group.join('  ·  '))
         .join('\n');
@@ -53,7 +68,23 @@ class Diagnostic {
   final DateTime time;
   final String system;
   final String? resolution;
-  late final String facts;
+  late final String _facts;
+  _PickComparison? _comparison;
+  LiveTiming? _timing;
+  String get facts => [
+        if (_facts.isNotEmpty) _facts,
+        if (_comparison case final comparison?) comparison.summary,
+        if (_timing != null) _timing!.text,
+      ].join('\n');
+
+  void recordDisplay(int id, Map timing) {
+    if (_timing?.id != id ||
+        _timing?.phase == 'done' ||
+        issue.code == 'P05' ||
+        issue.code == 'H01') return;
+    _timing = _timing!.withDisplay(timing);
+  }
+
   final elapsed = Stopwatch()..start();
 
   Map<String, dynamic> get banner {
@@ -111,21 +142,35 @@ class Diagnostic {
           !issue.detail.contains(issue.action)) {
         line(issue.action, 30, _amber);
       }
-      line(facts, 28, _mint);
+      line(_facts, 28, _mint);
+      final comparison = _comparison;
+      if (comparison != null) {
+        line(comparison.summary, 28, _amber, bold: true);
+      }
+      final diagramAfter = lines.length;
+      if (_timing case final timing?) {
+        line(timing.summary, 28, const Color(0xffffffff), bold: true);
+        line(timing.details, 28, _mint);
+      }
       line(
-          '${time.toString().split(".").first} 确认    ·    已观察 $age 秒${frame == null ? "    ·    无可导出画面" : ""}',
+          '${time.toString().split(".").first} 确认    ·    ${_timing == null ? "已观察" : "告警后观察"} $age 秒${frame == null ? "    ·    无可导出画面" : ""}',
           25,
           _mint);
-      final height =
-          (lines.fold<double>(56, (sum, t) => sum + t.height + 15) * scale)
-              .ceil();
+      final height = (lines.fold<double>(56 + (comparison?.height ?? 0),
+                  (sum, t) => sum + t.height + 15) *
+              scale)
+          .ceil();
       canvas.drawRect(
           Rect.fromLTWH(0, 0, 900, height / scale), Paint()..color = _dark);
       var y = 30.0;
-      for (final line in lines) {
+      for (final (i, line) in lines.indexed) {
         line.paint(canvas, Offset(38, y));
         y += line.height + 15;
         line.dispose();
+        if (i + 1 == diagramAfter && comparison != null) {
+          comparison.paint(canvas, y);
+          y += comparison.height;
+        }
       }
       final picture = recorder.endRecording();
       try {

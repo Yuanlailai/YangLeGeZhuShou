@@ -151,6 +151,9 @@ bool boltShape(const std::vector<int>& pixels,int stride,int left,int top,int w,
     auto mean=[&](int i){return double(sum[i])/count[i]/w;};
     return mean(0)>mean(1)+.10 && mean(3)>mean(4)+.10 && mean(1)<.44 && mean(3)>.54;
 }
+bool depletedBolt(Color c){
+    return c.r>=38&&c.r<=70&&std::abs(c.r-c.g)<=8&&std::abs(c.r-c.b)<=8;
+}
 int boltTimer(const Image& im,int x,int y,int p){
     int rows=0,base=0,spent=0;
     for(int i=-20;i<=20;i++){
@@ -158,7 +161,7 @@ int boltTimer(const Image& im,int x,int y,int p){
         for(int j:{-40,-37,-34,34,37,40}){
             Color c=im.get(x+j*p/100,y+i*p/50);
             bright+=greenBolt(c)&&c.g>=212;
-            spent+=c.r>=38&&c.r<=70&&std::abs(c.r-c.g)<=8&&std::abs(c.r-c.b)<=8;
+            spent+=depletedBolt(c);
             matched+=greenBolt(c)||light(c)||(c.r>=235&&c.g>=177&&c.g<=232&&c.b>=60&&c.b<=130);
         }
         rows+=bright>=4;base+=matched;
@@ -167,12 +170,42 @@ int boltTimer(const Image& im,int x,int y,int p){
     if(rows>=3)base+=spent;
     return base<145?-1:(rows*4+20)/41;
 }
+
+// Some captures lift red and blue in the charge (e.g. #81fc4b). Only
+// recover a verified bolt silhouette with a bounded, bottom-filled meter.
+int tintedBoltTimer(const Image& im,int x,int y,int p){
+    auto green=[](Color c){
+        return c.b>25 && c.b<=96 && c.g>=220 && c.g-c.r>=95 &&
+               c.r-c.b>=32 && c.r-c.b<=85;
+    };
+    int rows=0,spent=0,last=-1;
+    for(int i=-20;i<=20;++i){
+        const int py=y+i*p/50;
+        int bright=0,grey=0;
+        for(int j:{-36,-30,30,36}){
+            const auto c=im.get(x+j*p/100,py);
+            bright+=green(c);
+            grey+=depletedBolt(c);
+        }
+        if(bright==4 && !green(im.get(x-p/2,py)) && !green(im.get(x+p/2,py))){
+            ++rows;
+            last=i;
+        }else if(!rows && grey==4)++spent;
+    }
+    // Allow a few resampled rows at the rim and the grey/green boundary.
+    if(rows<6 || rows+spent<36 || last<18)return -1;
+    return (rows*4+20)/41;
+}
 bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
                 std::vector<std::pair<int,int>>& lowerRails,std::set<int>& boltFaces){
+    auto tileAt=[&](int x,int y){
+        return std::find_if(b.cards.begin(),b.cards.end(),[&](const Card& c){
+            return std::abs(x-c.x)<.48*p && std::abs(y-c.y)<.48*p;
+        });
+    };
     auto add=[&](int x,int y,bool marked,int timer,int sampleY){
         if(x<p*.44 || x>im.w-p*.44 || y<top || y>bottom)return true;
-        auto inPlace=[&](const Card& c){return std::abs(x-c.x)<.48*p&&std::abs(y-c.y)<.48*p;};
-        auto hit=std::find_if(b.cards.begin(),b.cards.end(),inPlace);
+        auto hit=tileAt(x,y);
         if(hit!=b.cards.end() && (hit->marked || hit->bolt))return true;
         // After payout the cream backing also passes the ordinary detector.
         // Keep its sample for corner matching, but remember what it represents.
@@ -244,6 +277,8 @@ bool addSpecial(Board& b,const Image& im,Rect tr,int top,int bottom,int p,
         }
         if(box.w<.30*s||box.w>.51*s||box.h<.51*s||box.h>.76*s)continue;
         int timer=boltTimer(im,x,y,s);
+        // The wider palette must never relabel an existing ordinary tile.
+        if(timer<0 && tileAt(x,y)==b.cards.end())timer=tintedBoltTimer(im,x,y,s);
         if(timer>=0&&!add(x,y,false,timer,y))return false;
     }
     return true;

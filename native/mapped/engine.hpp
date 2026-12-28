@@ -1,5 +1,7 @@
 #pragma once
-#include "decision.hpp"
+#include "interlocked.hpp"
+#include <memory>
+#include <new>
 
 namespace tiles::mapped {
 // Integers are supplied by the public view adapter. No game files, board
@@ -10,6 +12,9 @@ struct Engine {
     Layout layout;
     std::vector<int32_t> signature;
     Solver solver;
+    // Keep the additional workspace per advisor, allocating it only
+    // for layouts that actually need the extra comparisons.
+    std::unique_ptr<interlocked::Search> pressure;
 
     bool prepare(const int32_t* map, size_t n) {
         if (!map || n < 5 || n > maxWords || map[0] > S || map[0] < 6) return false;
@@ -48,8 +53,7 @@ struct Engine {
         p.shown = u32(m[58]) & 0x1fffeu;
         p.active = m[1];
         p.collected = m[3] ? 10 : m[57];
-        if (p.collected < 0 || p.collected > 10 || (p.mode != Lightning && p.collected != 0))
-            return false;
+        if (p.collected < 0 || p.collected > 10 || (p.mode != Lightning && p.collected != 0)) return false;
         if (p.mode < Ordinary || p.mode > Lightning || p.paid() != (m[3] != 0)) return false;
         if (p.active > layout.n || p.active <= 0 || p.active % 3 || m[5] < 0 || m[5] >= 7) return false;
         p.items = {!!(m[4] & 1), !!(m[4] & 2), !!(m[4] & 4), !!(m[4] & 8)};
@@ -182,10 +186,31 @@ struct Engine {
         if (!prepare(map, size)) return -1;
         Public p{};
         if (!decode(state, count, p)) return -1;
-        if (!Solver::legalItem(p, state[6]) && !selectable(p, state[6])) return -1;
+        // Word 59 enables this turn's review. The two searches have
+        // disjoint ranges. A full tray still goes through the revive UI.
+        const bool paired = state[59] == 1;
+        const bool compare = interlocked::Search::applies(p, paired);
+        auto canUse = [&](int a) { return Solver::legalItem(p, a, compare); };
+        if (!canUse(state[6]) && !selectable(p, state[6])) return -1;
         relabel(p);
-        const int a = solver.decide(p, state[6]);
-        if (Solver::legalItem(p, a)) return a;
+        int a;
+        if (PileOpening::applies(p, paired)) {
+            auto options = base(p);
+            options.style = Options::Style::Opening;
+            options.width = PileOpening::width;
+            options.steps = PileOpening::horizon;
+            options.transfer = false;
+            // The opening can replace a tile recommendation. Spending an
+            // item remains the responsibility of the regular policy.
+            a = solver.check.player.review(p, options);
+            if (a < 0) a = state[6];
+        } else if (compare) {
+            if (!pressure) pressure.reset(new (std::nothrow) interlocked::Search());
+            a = pressure ? pressure->recommend(p, state[6], solver) : solver.decide(p, state[6]);
+        } else {
+            a = solver.decide(p, state[6]);
+        }
+        if (canUse(a)) return a;
         if (!selectable(p, a) || a == p.lastUndo) return -1;
         if (p.tray.n == 6 && !p.items.revive && p.tray.count[p.face[a]] < 2) return -1;
         return a;

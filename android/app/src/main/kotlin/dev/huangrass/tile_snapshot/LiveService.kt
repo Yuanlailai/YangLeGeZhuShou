@@ -49,7 +49,8 @@ class LiveService : Service() {
     private var layer: HintLayer? = null
     private var controls: FloatingControls? = null
     private val feedback = LiveFeedback(
-        { main.postDelayed(it, 3000L) }, { main.removeCallbacks(it) },
+        SystemClock::uptimeMillis, { task, delay -> main.postDelayed(task, delay) },
+        { main.removeCallbacks(it) },
         { text, alert -> controls?.setStatus(text, alert) },
         ::warn)
     private var awaitingFrame = false
@@ -77,7 +78,12 @@ class LiveService : Service() {
     // Do not send screen pixels to Flutter on the normal hint path.
     private var accepted: Image? = null
     private var acceptedId = -1
-    private var scanStarted = 0L
+    private var timer: LiveFrameTimer? = null
+
+    private fun timings(id: Int): Map<String, Any> {
+        val frame = timer?.takeIf { it.id == id }
+        return feedback.counters() + (frame?.snapshot(SystemClock.uptimeMillis()) ?: emptyMap())
+    }
     // Finish outstanding channel replies even when finishSession cancels
     // the service's capture callbacks. Otherwise Dart keeps waiting on a scan.
     private val validations = Handler(Looper.getMainLooper())
@@ -115,7 +121,7 @@ class LiveService : Service() {
             // A throttled read may already contain the end of the slide.
             if (pending && !closed && id == revision && id == heldId) readLatest()
             reply(!closed && !paused && !inAssistant && id == revision && id == heldId)
-        }, scanStarted + quietMs)
+        }, (timer?.takeIf { it.id == id }?.start ?: 0L) + quietMs)
     }
 
     fun confirmBoard(id: Int, reply: (Boolean) -> Unit) = whenStable(id, 480L, reply)
@@ -274,6 +280,7 @@ class LiveService : Service() {
 
     private fun invalidateFrame(keepLatest: Boolean = false) {
         revision++
+        timer = null
         scanArea = null
         awaitingFrame = false
         waitingForBoard = false
@@ -317,16 +324,24 @@ class LiveService : Service() {
     private fun warn(text: String, cause: String?) {
         if (closed || paused || inAssistant) return
         val version = revision
+        val elapsed = timings(version)
         // Only a timeout on this exact, identified game frame may attach an
         // image. Never substitute the last board for an empty projection.
         val pixels = if (cause == null || cause == "overlay") {
             if (heldId == version && canExport) runCatching { errorPixels(version) }.getOrNull()
             else storedPixels(version)
         } else null
+        // A scan following a known board may still be running at the deadline.
+        // Allow a text-only report in the app. The new screen is unverified,
+        // so do not export it or put a diagnostic over it.
+        val scanningOnly = cause == null && pixels == null && elapsed["phase"] == "scan" &&
+            boardSeen && !awaitingDeal
         val details = mapOf("text" to text, "id" to version, "w" to width, "h" to height,
-            "cause" to (cause ?: if (pixels != null) "timeout" else null), "pixels" to pixels)
+            "timing" to elapsed,
+            "cause" to (cause ?: if (pixels != null || scanningOnly) "timeout" else null), "pixels" to pixels)
         channel?.invokeMethod("liveWarning", details, object : Reply() {
             override fun success(result: Any?) {
+                if (scanningOnly) return
                 val diagnostic = result as? Map<*, *> ?: return
                 if (closed || paused || inAssistant || version != revision || layer != null) return
                 val hints = HintLayer(this@LiveService, width, height, screen.x, screen.y,
@@ -443,8 +458,10 @@ class LiveService : Service() {
                 return
             }
             scanning = true
-            scanStarted = SystemClock.uptimeMillis()
             val version = revision
+            feedback.scanStarted()
+            val frame = LiveFrameTimer(version, SystemClock.uptimeMillis())
+            timer = frame
             val checkDeal = awaitingDeal
             val samples = signature
             val obstructed = controls?.needsCleanFrame == true
@@ -482,6 +499,7 @@ class LiveService : Service() {
                     heldId = version
                     canExport = parsed?.optBoolean("offBoard", true) == false
                     if (version == revision) {
+                        frame.enter("settle", SystemClock.uptimeMillis())
                         scanArea = area
                         if (deferred != null) scheduleRead()
                     }
@@ -503,7 +521,7 @@ class LiveService : Service() {
                     }
                     // A failed layout cannot certify the old tab position.
                     val needsCleanFrame = obstructed || (tabVisible && board == null)
-                    main.postDelayed({ deliver(version, serialized, needsCleanFrame, tray) }, wait)
+                    main.postDelayed({ deliver(frame, serialized, needsCleanFrame, tray) }, wait)
                 }
             }
         } catch (_: Exception) { finishSession("读取屏幕失败，请重新启动。") }
@@ -583,8 +601,9 @@ class LiveService : Service() {
     private var waitingForBoard = false
     private var blankProjection = false
 
-    private fun deliver(version: Int, json: String?, obstructed: Boolean, tray: TrayProbe?) {
+    private fun deliver(frame: LiveFrameTimer, json: String?, obstructed: Boolean, tray: TrayProbe?) {
         if (closed) return
+        val version = frame.id
         if (version != revision || inAssistant || paused) {
             releaseFrame()
             scanning = false
@@ -600,6 +619,7 @@ class LiveService : Service() {
             return
         }
         if (!json.startsWith("{")) {
+            frame.enter("projection", SystemClock.uptimeMillis())
             clearAccepted()
             releaseFrame()
             scanning = false
@@ -635,6 +655,7 @@ class LiveService : Service() {
                 return
             }
             controls?.clearForFrame(force = true)
+            frame.enter("uncovered", SystemClock.uptimeMillis())
             feedback.waiting("等待无遮挡画面", "未收到无遮挡的游戏画面")
             signature = null
             deferred?.close()
@@ -645,10 +666,11 @@ class LiveService : Service() {
         }
         waitingForBoard = false
         blankProjection = false
+        frame.enter("flutter", SystemClock.uptimeMillis())
         feedback.waiting(if (json.startsWith("{\"error\":\"\"")) "已识别牌面，正在计算" else "正在核对牌面",
             "未收到评分结果")
         channel?.invokeMethod("liveBoard", mapOf("id" to version, "json" to json,
-            "w" to width, "h" to height), object : Reply() {
+            "w" to width, "h" to height, "timing" to timings(version)), object : Reply() {
             override fun success(result: Any?) {
                 if (closed) return
                 val data = result as? Map<*, *>
@@ -664,7 +686,10 @@ class LiveService : Service() {
                 if (deferred != null) scheduleRead()
                 if (inAssistant || bank == null) return
                 if (data == null) {
-                    if (version == revision) feedback.waiting("等待重新识别", "未收到评分结果")
+                    if (version == revision) {
+                        frame.enter("retry", SystemClock.uptimeMillis())
+                        feedback.waiting("等待重新识别", "未收到评分结果")
+                    }
                     return
                 }
                 (data["bank"] as? ByteArray)?.let { bank = it }
@@ -676,6 +701,7 @@ class LiveService : Service() {
                 showControls()
                 if (closed) return
                 if (settling) {
+                    frame.enter("move", SystemClock.uptimeMillis())
                     // Only a header after timeout. Keep watching the full stack.
                     if (data["payout"] == true) {
                         feedback.ready("等待闪电奖励结算")
@@ -689,20 +715,26 @@ class LiveService : Service() {
                     return
                 }
                 val issue = data["issue"] as? String
+                frame.enter("draw", SystemClock.uptimeMillis())
                 try {
                     val hints = HintLayer(this@LiveService, width, height, screen.x, screen.y, data, tray)
                     controls?.boardAreas = hints.screenAreas
                     feedback.waiting("正在显示提示", "悬浮提示未完成绘制", cause = "overlay")
                     hints.onFirstDraw = {
                         if (!closed && layer === hints && version == revision) {
-                            if (issue != null) feedback.waiting("正在核对牌面", issue, data["detail"] as? String)
-                            else feedback.ready("已显示提示 · ${data["count"]} 张可选")
+                            frame.enter("done", SystemClock.uptimeMillis())
+                            if (issue != null) {
+                                channel?.invokeMethod("liveDrawn", mapOf("id" to version,
+                                    "timing" to timings(version)))
+                                feedback.waiting("正在核对牌面", issue, data["detail"] as? String)
+                            } else feedback.ready("已显示提示 · ${data["count"]} 张可选")
                         }
                     }
                     hints.show()
                     layer = hints
                     controls?.enableSave(hints.diagnostic != null)
                 } catch (_: Exception) {
+                    frame.enter("drawFailed", SystemClock.uptimeMillis())
                     inGame = false
                     showControls()
                     if (!closed) feedback.waiting("正在显示提示", "悬浮提示显示失败，请检查权限", cause = "overlay")

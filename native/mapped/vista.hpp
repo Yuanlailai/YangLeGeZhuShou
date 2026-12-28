@@ -9,11 +9,11 @@ struct Vista {
     Safety safety;
     void encode(const Public& p, float* features) {
         start.encode(p, features);
-        List x(features + V);
+        FeatureWriter<E - V> x{features + V};
         auto& f = start.f;
         const auto& h = p.tray;
         if (!p.active || p.known.count() > 120 || p.ready.count() > 57 || !f.n) {
-            x.end(E - V);
+            x.finish();
             return;
         }
         int unknown = p.active - f.n - h.n;
@@ -114,7 +114,7 @@ struct Vista {
         opt.steps = 10;
         auto& d = move.d;
         if (!d.prepare(p, opt)) {
-            x.end(E - V);
+            x.finish();
             return;
         }
         int route = 0, routeFresh = 0, routeTop = 0, routePay = 0, routeLoose = 0;
@@ -149,7 +149,7 @@ struct Vista {
         for (int j = 0; j < d.r; j++)
             if (b.path[j].len > 0 && (choice < 0 || b.best[j] > b.best[choice])) choice = j;
         if (choice < 0) {
-            x.end(E - V);
+            x.finish();
             return;
         }
         auto clip = [](float a) { return std::clamp(a * .015f, -3.f, 4.f); };
@@ -257,7 +257,7 @@ struct Vista {
         x(plan.cost >= 4 && !newTop);
         x(plan.cost >= 5 && !newTop);
         x(plan.load == 6 && !match);
-        x.end(E - V);
+        x.finish();
     }
 };
 } // namespace tiles::mapped

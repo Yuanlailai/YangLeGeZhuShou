@@ -114,10 +114,20 @@ Map<String, dynamic> _validate(Map data, int level) {
           ? 'color'
           : 'ordinary';
   _check(data['mode'] == mode);
+  // Optional offline selection. Never accept executable code, weights or
+  // search limits. The planner verifies the fitted layout again at use.
+  final review = data['reviewV1'];
+  const plans = {'regular', 'late', 'pressure', 'rescue', 'twin', 'opening'};
   return {
     'mode': mode,
     'layout': layout,
     'colors': colors,
+    if (mode == 'ordinary' &&
+        review is Map &&
+        review['layout'] is String &&
+        (review['layout'] as String).length <= 26 &&
+        plans.contains(review['plan']))
+      'reviewV1': {'layout': review['layout'], 'plan': review['plan']},
     // Keep the fixed positions and the undealt pool out of the planner.
     if (gold > 0) 'lightningAllowance': gold - goal,
   };

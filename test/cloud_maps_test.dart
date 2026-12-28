@@ -54,6 +54,31 @@ void main() {
     expect(mapDay(DateTime.utc(2026, 12, 31, 15, 59, 59)), '2026-12-31');
     expect(mapDay(DateTime.utc(2026, 12, 31, 16)), '2027-01-01');
   });
+  test('offline review choices are optional and scoped to ordinary maps',
+      () async {
+    final data = jsonDecode(utf8.decode(gzip.decode(fixture)));
+    Future<Json> decode() => decodeCloudMaps(
+        Uint8List.fromList(gzip.encode(utf8.encode(jsonEncode(data)))), day);
+    const choice = {'layout': '276-12-34', 'plan': 'late'};
+    data['daily']['reviewV1'] = {
+      ...choice,
+      'weights': [1, 2]
+    };
+    data['world']['reviewV1'] = choice;
+    final decoded = await decode();
+    expect(decoded['daily']['reviewV1'], choice);
+    expect(decoded['world'].containsKey('reviewV1'), isFalse);
+    for (final invalid in [
+      null,
+      'late',
+      {...choice, 'plan': 'invalid'},
+      {...choice, 'layout': 1},
+      {...choice, 'layout': 'x' * 27}
+    ]) {
+      data['daily']['reviewV1'] = invalid;
+      expect((await decode())['daily'].containsKey('reviewV1'), isFalse);
+    }
+  });
   test('only the validated lightning allowance reaches the planner', () async {
     for (final kind in ['daily', 'world']) {
       expect(maps[kind], isNot(contains('lightningAllowance')));

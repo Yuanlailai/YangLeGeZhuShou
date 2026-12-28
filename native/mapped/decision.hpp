@@ -352,8 +352,8 @@ struct Solver {
     ChainSearch chains;
     Comparison check;
 
-    static bool legalItem(const Public& p, int a) {
-        return !p.items.revive && p.tray.n >= 4 && p.tray.n <= 6 &&
+    static bool legalItem(const Public& p, int a, bool allowBeforeRevive = false) {
+        return (allowBeforeRevive || !p.items.revive) && p.tray.n >= 4 && p.tray.n <= 6 &&
                ((a == MOVE && p.items.move) || (a == SHUFFLE && p.items.shuffle && p.ready.any()) ||
                 (a == UNDO && p.items.undo && p.undo >= 0 && p.undoFace > 0 && p.tray.count[p.undoFace]));
     }

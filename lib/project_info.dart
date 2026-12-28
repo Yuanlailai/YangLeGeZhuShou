@@ -7,6 +7,75 @@ import 'project_link.dart';
 import 'updates.dart';
 
 const _gift = 'assets/wechat-appreciation.jpg';
+const _giftBackground = Color(0xfffff7e3);
+const _giftBorder = Color(0xffeddfbd);
+const _giftInk = Color(0xff684212);
+const _giftHeart = Color(0xffd27831);
+
+void _showGift(BuildContext context, bool desktop) {
+  showDialog<void>(
+      context: context, builder: (_) => _GiftDialog(desktop: desktop));
+}
+
+class ProjectShortcuts extends StatelessWidget {
+  const ProjectShortcuts({
+    super.key,
+    required this.desktop,
+    required this.hasUpdate,
+    required this.onUpdates,
+  });
+
+  final bool desktop, hasUpdate;
+  final VoidCallback onUpdates;
+
+  @override
+  Widget build(BuildContext context) {
+    // Use the cached manifest so the home screen never decodes the QR poster.
+    return FutureBuilder<AssetManifest>(
+        future:
+            AssetManifest.loadFromAssetBundle(DefaultAssetBundle.of(context)),
+        builder: (context, snapshot) => Row(children: [
+              if (snapshot.data?.getAssetVariants(_gift) != null) ...[
+                _button(Icons.favorite_rounded, '赞赏作者',
+                    () => _showGift(context, desktop),
+                    background: _giftBackground,
+                    border: _giftBorder,
+                    foreground: _giftInk,
+                    iconColor: _giftHeart),
+                const SizedBox(width: 12),
+              ],
+              _button(Icons.system_update_alt_rounded,
+                  hasUpdate ? '发现新版本' : '检查更新', onUpdates),
+            ]));
+  }
+
+  Widget _button(IconData icon, String label, VoidCallback action,
+          {Color background = Colors.white,
+          Color border = line,
+          Color foreground = green,
+          Color iconColor = green}) =>
+      Expanded(
+          child: OutlinedButton(
+              onPressed: action,
+              style: OutlinedButton.styleFrom(
+                  backgroundColor: background,
+                  foregroundColor: foreground,
+                  side: BorderSide(color: border),
+                  shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(16)),
+                  minimumSize: Size(0, desktop ? 48 : 56),
+                  visualDensity: VisualDensity.standard,
+                  padding: const EdgeInsets.all(10)),
+              child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Row(mainAxisSize: MainAxisSize.min, children: [
+                    Icon(icon, color: iconColor, size: 19),
+                    const SizedBox(width: 8),
+                    Text(label,
+                        style: const TextStyle(
+                            fontSize: 14, fontWeight: FontWeight.w600)),
+                  ]))));
+}
 
 class ProjectInfoPage extends StatelessWidget {
   const ProjectInfoPage({
@@ -346,6 +415,12 @@ class _Question extends StatelessWidget {
 void _notes(BuildContext context) {
   const history = [
     (
+      '1.0.14',
+      '普通玩法完整匹配地图后，助手会按布局选择策略。遇到两组深牌堆时，改进开局拆堆、中盘选牌和道具使用时机。修复部分浅绿色闪电牌漏识别的问题。\n\n'
+          '改进复活、连续取牌和原位露出相同图案后的进度核对。无法确认时保留上次进度，诊断图会对比前后牌面。安卓提示更新超时延长至 10 秒，诊断图新增各阶段耗时。\n\n'
+          '首页「本局统计」下方新增「检查更新」和「赞赏作者」入口。'
+    ),
+    (
       '1.0.13',
       'Windows 新增「选择窗口」。多个游戏窗口分别记录步数、道具和断点，切回原窗口可继续核对。旧版 Windows 断点没有窗口信息，升级后保留图案库和地图记忆，从当前牌面重新核对。\n\n'
           '改进灰色和木质底槽识别，减少像素噪声引起的误报。改进盲堆取牌、移出、复活和重开后的进度核对。保存诊断图时优先保留触发异常的画面。'
@@ -438,16 +513,14 @@ class _SupportCard extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    const brown = Color(0xff684212);
     return Material(
         clipBehavior: Clip.antiAlias,
-        color: const Color(0xfffff7e3),
+        color: _giftBackground,
         shape: RoundedRectangleBorder(
             borderRadius: BorderRadius.circular(18),
-            side: const BorderSide(color: Color(0xffeddfbd))),
+            side: const BorderSide(color: _giftBorder)),
         child: InkWell(
-          onTap: () => showDialog<void>(
-              context: context, builder: (_) => _GiftDialog(desktop: desktop)),
+          onTap: () => _showGift(context, desktop),
           child: Padding(
               padding: EdgeInsets.all(tight ? 14 : 18),
               child: Row(children: [
@@ -457,13 +530,13 @@ class _SupportCard extends StatelessWidget {
                         children: [
                       const Row(children: [
                         Icon(Icons.favorite_rounded,
-                            size: 19, color: Color(0xffd27831)),
+                            size: 19, color: _giftHeart),
                         SizedBox(width: 6),
                         Flexible(
                             child: Text('支持作者',
                                 style: TextStyle(
                                     fontSize: 16,
-                                    color: brown,
+                                    color: _giftInk,
                                     fontWeight: FontWeight.w700))),
                       ]),
                       const SizedBox(height: 5),
@@ -481,14 +554,14 @@ class _SupportCard extends StatelessWidget {
                             borderRadius: BorderRadius.circular(10)),
                         child: Row(mainAxisSize: MainAxisSize.min, children: [
                           const Icon(Icons.zoom_in_rounded,
-                              size: 18, color: brown),
+                              size: 18, color: _giftInk),
                           const SizedBox(width: 4),
                           Flexible(
                               child: Text(desktop ? '放大赞赏码' : '查看赞赏码',
                                   style: const TextStyle(
                                       fontSize: 13,
                                       fontWeight: FontWeight.w600,
-                                      color: brown))),
+                                      color: _giftInk))),
                         ]),
                       ),
                     ])),

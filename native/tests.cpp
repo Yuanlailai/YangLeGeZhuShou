@@ -10,6 +10,17 @@ using tiles::Board;
 void check(bool ok, const char* what) {
     if (!ok) throw std::runtime_error(what);
 }
+
+template<class Fill>
+void drawBolt(Fill fill,int x,int y,bool block,int upper=0xffef32,int lower=0xffef32){
+    for(int i=0;i<50;i++){
+        int left=i<=24?19-i*19/24:15-(i-25)*10/24;
+        int right=i<=24?25-i*10/24:32-(i-25)*19/24;
+        if(block || (i>=22 && i<=27)){left=0;right=32;}
+        fill(x-16+left,y-25+i,right-left,1,i<25?upper:lower);
+    }
+}
+
 // Arbitrary glyphs, deliberately using identical colors and identical areas.
 // The centers and sizes of board and tray slots differ.
 Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t* bank=nullptr, int bytes=0) {
@@ -42,13 +53,7 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
         // A collected lightning has ordinary bright corners. A similarly
         // sized yellow rectangle must remain a normal icon. Test both lips.
         fill(42,883,74,74,0xf6ffcd);
-        for(int i=0;i<50;i++){
-            int left=i<=24?19-i*19/24:15-(i-25)*10/24;
-            int right=i<=24?25-i*10/24:32-(i-25)*19/24;
-            if(i>=22 && i<=27){left=0;right=32;}
-            if(special==30 || special==32){left=0;right=32;}
-            fill(63+left,895+i,right-left,1,0xffef32);
-        }
+        drawBolt(fill,79,920,special==30 || special==32);
     }else if(special==1){
         fill(229,589,62,62,0xe7b413);
         fill(232,592,56,28,0xd7eeff);
@@ -136,6 +141,69 @@ Board customScan(bool afterPick, bool swapPalette, int special=0, const uint8_t*
     }
     return tiles::read(buf.data(),w,h,bank,bytes);
 }
+
+void tintedLightning() {
+    // The Windows capture has a 75 px pitch and a much less saturated green.
+    constexpr int w=726,h=1359,x=139,y=428,green=0x81fc4b,grey=0x333232;
+    std::vector<uint8_t> pixels(w*h*4,255);
+    auto rect=[&](int l,int t,int width,int height,int rgb){
+        for(int j=t;j<t+height;++j)for(int i=l;i<l+width;++i){
+            auto p=pixels.data()+4*(j*w+i);
+            p[0]=rgb>>16;p[1]=rgb>>8;p[2]=rgb;
+        }
+    };
+    rect(0,0,w,h,0x5fa590);
+    rect(39,1049,647,10,0x6b6660);
+    rect(39,1059,647,100,0x55514d);
+    for(int cx:{139,213,288}){
+        rect(cx-34,245,69,69,0xf6ffcd);
+        rect(cx-17,270,34,18,0x105e62);
+    }
+    auto field=[&](int color){rect(x-31,y-31,62,62,color);};
+    auto scan=[&](bool block=false){
+        drawBolt(rect,x,y,block,0xfdfea8,0xfaf258);
+        return tiles::read(pixels.data(),w,h);
+    };
+    auto expect=[&](int charge){
+        const auto b=scan();
+        check(b.error.empty() && b.cards.size()==4 && b.cards.back().bolt &&
+              b.cards.back().timer==charge && b.cards.back().face==0,"tinted lightning charge");
+    };
+    auto reject=[](const Board& b){
+        check(b.error.empty() && b.cards.size()==3,"do not promote a lightning lookalike");
+    };
+    field(green);
+    expect(4);
+    for(int n:{1,2,3}){
+        field(0x7bf746);
+        rect(x-31,y-31,62,31+(2-n)*15,grey);
+        expect(n);
+    }
+    field(green);
+    reject(scan(true)); // A yellow block is not a bolt.
+    field(0x4c9729); // Covered green.
+    reject(scan());
+    field(0x81fc99); // Mint artwork.
+    reject(scan());
+    field(green);
+    rect(x,y-31,31,62,grey);
+    reject(scan()); // Only one side is green.
+    field(green);
+    rect(x-31,y,62,31,grey);
+    reject(scan()); // Depletion cannot run from the bottom up.
+    field(grey);
+    rect(x-31,y+27,62,4,green);
+    reject(scan()); // A thin green stripe is not a charge.
+    rect(x-50,y-50,100,100,green);
+    reject(scan()); // The green extends beyond the tile.
+    rect(x-50,y-50,100,100,0x5fa590);
+    rect(x-34,y-34,69,69,0xf6ffcd);
+    field(green);
+    const auto ordinary=scan();
+    check(ordinary.error.empty() && ordinary.cards.size()==4 && !ordinary.cards.back().bolt &&
+          ordinary.cards.back().face>0,"retain a cream-bordered custom icon on green");
+}
+
 void trayColors() {
     constexpr int w=640,h=1160;
     for(bool wood:{false,true}){
@@ -619,6 +687,7 @@ void hiddenSpecials() {
     }
 }
 int main() {
+    tintedLightning();
     narrowColorFrame();
     coveredColorFrames();
     hiddenSpecials();

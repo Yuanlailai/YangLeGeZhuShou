@@ -20,14 +20,16 @@ struct Node {
 };
 // Feature order matches the exported layers. Summaries are shared by
 // the move ranker and the value estimate at the rollout horizon.
-struct List {
-    float *start, *x;
-    List(float* ptr) : start(ptr), x(ptr) {}
-    void operator()(float a) { *x++ = a; }
-    void end(int n) {
-        assert(x - start <= n);
-        while (x < start + n) *x++ = 0;
+// Adjacent blocks share a buffer. Check a block's own limit before
+// writing, including in builds without assertions. Zero-pad unused inputs.
+template <int Capacity> struct FeatureWriter {
+    float* data;
+    int size = 0;
+    void operator()(float value) {
+        assert(size < Capacity);
+        if (size < Capacity) data[size++] = value;
     }
+    void finish() { std::fill(data + size, data + Capacity, 0.f); }
 };
 struct Frontier {
     Groups grp[K];
@@ -216,7 +218,7 @@ struct Frontier {
     // Tray loads, readily accessible groups, support behind blockers,
     // depth distribution and inventory of rotating faces.
     void summary(const Public& p, float* out) const {
-        List x(out);
+        FeatureWriter<G> x{out};
         const auto h = p.tray;
         int load = h.n;
         auto m = p.items;
@@ -325,17 +327,13 @@ struct Frontier {
         x(p.active - n - load < 4);
         x(std::max(0, p.active - n - load) * .01f);
         x(spare && pairs);
-        x(p.color.count() > 1);
-        x(load >= 5 && !just);
-        x(peak * .01f - bestPress * .03f);
-        x(std::min(12, p.active - n - load) * .1f);
-        x.end(G);
+        x.finish();
     }
 
     // Features of one legal pick, its alternatives of the same kind,
     // what it exposes and whether its copies can be reached in time.
     void nodeFeatures(const Public& p, int j, float* out) const {
-        List x(out);
+        FeatureWriter<A> x{out};
         const auto& a = c[j];
         const auto& v = grp[a.f];
         const int i = a.i, f = a.f;
@@ -434,7 +432,7 @@ struct Frontier {
         x(t == 2 && a.newTop > 0);
         x(a.units && t >= 2);
         x(f != 17 && h == 0);
-        x.end(A);
+        x.finish();
     }
 };
 constexpr int V = 224;
@@ -452,7 +450,7 @@ struct Predictor {
             return;
         }
         f.summary(p, buf);
-        List x(buf + G);
+        FeatureWriter<V - G> x{buf + G};
         const auto& h = p.tray;
         int l = h.n;
         Stats u{};
@@ -589,7 +587,7 @@ struct Predictor {
         x(f.pressure >= 4);
         x((p.active - l - f.n) * 1.f / p.active);
         x(f.r * 1.f / p.active);
-        x.end(V - G);
+        x.finish();
     }
 };
 } // namespace tiles::mapped

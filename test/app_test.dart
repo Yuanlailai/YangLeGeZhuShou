@@ -60,7 +60,9 @@ void main() {
         '洗牌',
         '地图记忆',
         '预览',
-        '更换图案包'
+        '更换图案包',
+        '检查更新',
+        if (File('assets/wechat-appreciation.jpg').existsSync()) '赞赏作者',
       ]) {
         expect(find.text(label).hitTestable(), findsOneWidget);
       }
@@ -90,7 +92,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('羊了个助手'), findsOneWidget);
       expect(find.text('疑难解答').hitTestable(), findsOneWidget);
-      expect(find.text('检查更新'), findsNothing);
+      expect(find.text('检查更新').hitTestable(), findsOneWidget);
       expect(find.text('启动提示').hitTestable(), findsOneWidget);
       expect(find.text('可用道具').hitTestable(), findsOneWidget);
       expect(find.text('连续推荐'), findsNothing);
