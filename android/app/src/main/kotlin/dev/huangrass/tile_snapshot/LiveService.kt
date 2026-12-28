@@ -79,6 +79,66 @@ class LiveService : Service() {
     private var accepted: Image? = null
     private var acceptedId = -1
     private var timer: LiveFrameTimer? = null
+    private var pendingTap: Runnable? = null
+    private val tapGate = TapPolicy.Gate()
+
+    private fun cancelTap() {
+        pendingTap?.let { main.removeCallbacks(it) }
+        pendingTap = null
+    }
+
+    private fun scheduleTap(data: Map<*, *>, hints: HintLayer, version: Int) {
+        if (!RootAccess.enabled || RootAccess.granted != true) return
+        val pick = TapPolicy.pick(data, width, height, screen.x, screen.y) ?: return
+        if (!tapGate.allows(pick)) {
+            feedback.ready("等待取牌确认 · 未生效请手动点牌")
+            return
+        }
+        fun current(): Boolean {
+            if (closed || paused || inAssistant || !active || !RootAccess.enabled ||
+                revision != version || layer !== hints || !inGame || scanning ||
+                !tapGate.allows(pick) || !hints.isAttachedToWindow) return false
+            val menu = controls ?: return false
+            if (!menu.visible || menu.interacting || menu.covers(pick.x, pick.y)) return false
+            return Settings.canDrawOverlays(this) &&
+                !getSystemService(KeyguardManager::class.java).isKeyguardLocked &&
+                getSystemService(PowerManager::class.java).isInteractive
+        }
+        cancelTap()
+        val at = tapGate.due(SystemClock.uptimeMillis(), RootAccess.delay(this), RootAccess.interval(this))
+        feedback.ready("自动点击已开启 · 展开可暂停")
+        val task = Runnable {
+            pendingTap = null
+            if (!current()) return@Runnable
+            worker.execute {
+                val result = RootAccess.tap(pick.x, pick.y) {
+                    // Drain any projection frame queued during the delay or su prompt.
+                    if (current()) readLatest()
+                    if (!current()) false else {
+                        tapGate.record(pick, SystemClock.uptimeMillis())
+                        true
+                    }
+                }
+                main.post {
+                    if (closed) return@post
+                    when (result) {
+                        RootAccess.Result.SENT -> if (version == revision)
+                            feedback.ready("已点击首选 · 等待牌面更新")
+                        RootAccess.Result.STALE -> Unit
+                        RootAccess.Result.WRONG_WINDOW -> if (current())
+                            feedback.ready("未确认微信或抖音前台 · 仅提示")
+                        RootAccess.Result.FAILED -> {
+                            RootAccess.enabled = false
+                            RootAccess.granted = false
+                            feedback.ready("自动点击已关闭 · 请重新检测 Root")
+                        }
+                    }
+                }
+            }
+        }
+        pendingTap = task
+        main.postAtTime(task, at)
+    }
 
     private fun timings(id: Int): Map<String, Any> {
         val frame = timer?.takeIf { it.id == id }
@@ -298,6 +358,7 @@ class LiveService : Service() {
     }
 
     private fun hide() {
+        cancelTap()
         controls?.enableSave(false)
         if (layer != null) {
             runCatching { layer?.hide() }
@@ -379,6 +440,11 @@ class LiveService : Service() {
     }
 
     private fun menuClosed() {
+        if (!RootAccess.enabled && pendingTap != null) {
+            cancelTap()
+            feedback.ready("自动点击已关闭 · 仅提示")
+        }
+        if (RootAccess.enabled && layer?.diagnostic == null) refreshOpening()
         if (closed || paused || inAssistant || bank == null || layer != null) return
         // A drag or open menu can consume the only frame of a static board.
         signature = null
@@ -727,7 +793,10 @@ class LiveService : Service() {
                                 channel?.invokeMethod("liveDrawn", mapOf("id" to version,
                                     "timing" to timings(version)))
                                 feedback.waiting("正在核对牌面", issue, data["detail"] as? String)
-                            } else feedback.ready("已显示提示 · ${data["count"]} 张可选")
+                            } else {
+                                feedback.ready("已显示提示 · ${data["count"]} 张可选")
+                                scheduleTap(data, hints, version)
+                            }
                         }
                     }
                     hints.show()

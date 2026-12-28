@@ -114,6 +114,12 @@ internal class FloatingControls(
     }
 
     private val pause = action("暂停识别", mint) { onPauseChanged(!paused) }
+    private val auto = action("开启自动", gold) {
+        if (RootAccess.granted == true) {
+            RootAccess.enabled = !RootAccess.enabled
+            expand(false)
+        }
+    }
     private val stop = action("停止共享", Color.rgb(255, 193, 174), onStop)
     private val save = action("保存诊断图", gold, onSave).apply { visibility = GONE }
     private val status = TextView(context).apply {
@@ -130,6 +136,7 @@ internal class FloatingControls(
         addView(status, LayoutParams(LayoutParams.MATCH_PARENT, dp(26)))
         val row = LinearLayout(context)
         row.addView(pause, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
+        row.addView(auto, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         row.addView(save, LayoutParams(0, LayoutParams.MATCH_PARENT, 1.25f))
         row.addView(stop, LayoutParams(0, LayoutParams.MATCH_PARENT, 1f))
         addView(row, LayoutParams(LayoutParams.MATCH_PARENT, dp(42)))
@@ -247,7 +254,9 @@ internal class FloatingControls(
         }
         handle.background = if (small) dock else circle
         handle.layoutParams = LayoutParams(if (small) tab else size, size)
-        params.width = if (open) minOf(dp(if (save.visibility == VISIBLE) 338 else 260),
+        auto.visibility = if (RootAccess.granted == true) VISIBLE else GONE
+        auto.text = if (RootAccess.enabled) "关闭自动" else "开启自动"
+        params.width = if (open) minOf(dp(if (save.visibility == VISIBLE || auto.visibility == VISIBLE) 356 else 260),
             screenWidth - pad * 2) else if (small) tab else size
         params.height = if (open) dp(72) else size
         params.y = params.y.coerceAtMost(maxOf(0, screenHeight - params.height))

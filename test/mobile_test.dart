@@ -50,6 +50,33 @@ Widget _dashboard({
             onUpdates: onUpdates ?? () {}));
 
 void main() {
+  test('only a verified ordinary first choice can trigger an Android tap', () {
+    final board = sample();
+    Map<String, dynamic> hints(Map<String, dynamic> extra) {
+      board.apply({'index': 1, 'verifiedSteps': 0, ...extra});
+      return mobileHints(board, 3);
+    }
+
+    expect(hints({})['tapStep'], 0);
+    expect(hints({'verifiedSteps': 8})['tapStep'], 8);
+    for (final change in [
+      {'intro': true},
+      {'item': 'remove'},
+      {'item': 'revive'},
+      {'scoreMode': 'probe'},
+      {'scoreMode': 'revive'},
+      {'awaitingMove': true},
+      {'awaitingColor': true},
+      {'outOfSync': true},
+      {'index': null},
+      {'index': 99},
+      {'risk': '请检查底槽'},
+      {'verifiedSteps': null},
+    ]) {
+      expect(hints(change), isNot(contains('tapStep')), reason: '$change');
+    }
+  });
+
   testWidgets('mobile version wraps below the title when space runs out',
       (t) async {
     addTearDown(() => t.binding.setSurfaceSize(null));

@@ -1,4 +1,6 @@
+import 'dart:io';
 import 'package:flutter/material.dart';
+import 'root_panel.dart';
 import 'failure.dart';
 import 'preview.dart';
 import 'project_info.dart';
@@ -68,6 +70,10 @@ class AssistantHome extends StatelessWidget {
       _heading(context),
       SizedBox(height: compact ? 4 : 12),
       _launcher(context, compact),
+      if (!desktop && Platform.isAndroid) ...[
+        SizedBox(height: compact ? 8 : 14),
+        const RootPanel(),
+      ],
       if (!desktop && lastWarning != null && issue == null)
         Padding(
             padding: const EdgeInsets.only(top: 8),

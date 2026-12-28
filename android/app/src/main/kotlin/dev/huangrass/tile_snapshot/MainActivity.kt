@@ -81,6 +81,22 @@ class MainActivity : FlutterActivity() {
         LiveService.channel = channel
         channel?.setMethodCallHandler { call, result ->
             when (call.method) {
+                "rootState" -> result.success(RootAccess.state(this))
+                "authorizeRoot" -> {
+                    RootAccess.enabled = false
+                    worker.execute {
+                        val granted = RootAccess.authorize(this)
+                        runOnUiThread {
+                            RootAccess.granted = granted
+                            if (!isDestroyed) result.success(RootAccess.state(this))
+                        }
+                    }
+                }
+                "configureTap" -> {
+                    RootAccess.configure(this, call.argument<Boolean>("enabled") == true,
+                        call.argument<Int>("delay") ?: 600, call.argument<Int>("interval") ?: 1200)
+                    result.success(RootAccess.state(this))
+                }
                 "startLive" -> {
                     if (starting || LiveService.running != null) {
                         result.error("busy", null, null)

@@ -78,6 +78,18 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
   }
   return {
     'marks': marks,
+    // Only the planner's confirmed first pick may trigger input. A re-scan
+    // with a new frame ID but the same verified step is still the same move.
+    if (marks.isNotEmpty &&
+        marks.first[4] == 'first' &&
+        info['verifiedSteps'] is int &&
+        !b.offBoard &&
+        info['outOfSync'] != true &&
+        info['awaitingColor'] != true &&
+        info['scoreMode'] != 'probe' &&
+        info['scoreMode'] != 'revive' &&
+        tip.isEmpty)
+      'tapStep': info['verifiedSteps'],
     'tip': tip,
     'y': b.trayY - b.playWidth * .072,
   };
