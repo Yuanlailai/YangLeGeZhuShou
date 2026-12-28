@@ -122,7 +122,7 @@ class _RootPanelState extends State<RootPanel> with WidgetsBindingObserver {
                 ? null
                 : (v) => _request('configureTap', enabled: v),
           ),
-          const Text('仅在微信、抖音中逐步取牌。道具、试探和复活请手动操作。点小羊可切换自动点击或暂停识别。'),
+          const Text('按共享画面识别牌局，不限小程序宿主。道具、试探和复活请手动操作。查看牌局截图或离开游戏前，请点小羊暂停。'),
           const SizedBox(height: 14),
           _timing('金框出现后延时', _delay, 150, 5000, (v) => _delay = v),
           _timing('两次点击最短间隔', _interval, 500, 10000, (v) => _interval = v),

@@ -4,7 +4,7 @@ package dev.huangrass.tile_snapshot
 fun main() {
     val data = mapOf("tapStep" to 12, "marks" to listOf(listOf(450, 700, 80, "首选", "first")))
     fun pick(extra: Map<String, Any>) = TapPolicy.pick(data + extra, 900, 2000, 1080, 2400)
-    check(pick(emptyMap()) == TapPolicy.Pick(12, 540, 840))
+    check(pick(emptyMap()) == TapPolicy.Pick(12, 540, 840, 450, 700, 80))
     val gate = TapPolicy.Gate()
     val first = requireNotNull(pick(emptyMap()))
     check(gate.allows(first) && gate.due(100, 600, 1200) == 700L)
@@ -18,10 +18,24 @@ fun main() {
         listOf(300, 600, 80, "", "tool"), listOf(300, 600, 80, "", "score"), emptyList<Any>())) {
         check(pick(mapOf("marks" to listOf(mark))) == null)
     }
-    check(TapPolicy.gameWindow("  mCurrentFocus=Window{abc u0 com.tencent.mm/.AppBrandUI}"))
-    check(TapPolicy.gameWindow("mCurrentFocus=Window{abc u10 com.ss.android.ugc.aweme/.Main}"))
-    check(!TapPolicy.gameWindow("mCurrentFocus=Window{a u0 com.tencent.mm.other/.Main}"))
-    check(!TapPolicy.gameWindow("mCurrentFocus=null"))
-    check(!TapPolicy.gameWindow("mCurrentFocus=Window{a u0 com.android.systemui/.Main}"))
+    // Test a padded projection and a differently sized physical display.
+    val stride = 928 * 4
+    val frame = java.nio.ByteBuffer.allocate(stride * 2000)
+    for (x in 430..470) for (y in 680..700)
+        frame.putInt(y * stride + x * 4, 0x00aabbcc)
+    val target = TapPolicy.Target(first, frame, stride)
+    check(!target.confirmed(1000))
+    frame.putInt(722 * stride + 450 * 4, 0x00ffffff) // label only
+    target.observe(frame, stride, 1100)
+    check(target.confirmed(1100) && target.confirmed(1500))
+    check(!target.confirmed(1501))
+    val replacement = java.nio.ByteBuffer.allocate(900 * 4 * 2000)
+    target.observe(replacement, 900 * 4, 1600)
+    check(!target.confirmed(1600))
+    target.observe(frame, stride, 1700)
+    check(target.confirmed(1700))
+    for (x in 430..470) frame.putInt(690 * stride + x * 4, 0)
+    target.observe(frame, stride, 1710)
+    check(!target.confirmed(1710))
     println("Tap policy tests passed")
 }

@@ -80,9 +80,11 @@ class LiveService : Service() {
     private var acceptedId = -1
     private var timer: LiveFrameTimer? = null
     private var pendingTap: Runnable? = null
+    private var tapTarget: TapPolicy.Target? = null
     private val tapGate = TapPolicy.Gate()
 
     private fun cancelTap() {
+        tapTarget = null
         pendingTap?.let { main.removeCallbacks(it) }
         pendingTap = null
     }
@@ -94,9 +96,13 @@ class LiveService : Service() {
             feedback.ready("等待取牌确认 · 未生效请手动点牌")
             return
         }
+        val plane = accepted?.takeIf { acceptedId == version }?.planes?.firstOrNull() ?: return
+        val target = TapPolicy.Target(pick, plane.buffer.duplicate().order(java.nio.ByteOrder.LITTLE_ENDIAN),
+            plane.rowStride)
         fun current(): Boolean {
             if (closed || paused || inAssistant || !active || !RootAccess.enabled ||
-                revision != version || layer !== hints || !inGame || scanning ||
+                revision != version || acceptedId != version || tapTarget !== target ||
+                layer !== hints || !inGame || scanning ||
                 !tapGate.allows(pick) || !hints.isAttachedToWindow) return false
             val menu = controls ?: return false
             if (!menu.visible || menu.interacting || menu.covers(pick.x, pick.y)) return false
@@ -105,16 +111,24 @@ class LiveService : Service() {
                 getSystemService(PowerManager::class.java).isInteractive
         }
         cancelTap()
+        tapTarget = target
         val at = tapGate.due(SystemClock.uptimeMillis(), RootAccess.delay(this), RootAccess.interval(this))
         feedback.ready("自动点击已开启 · 展开可暂停")
-        val task = Runnable {
+        fun attempt() {
+            if (current() && !target.confirmed(SystemClock.uptimeMillis()) &&
+                SystemClock.uptimeMillis() < at + 1000) {
+                // A slow projection can miss the shortest configured delay.
+                // Keep the same cancellable task until a matching frame arrives.
+                pendingTap?.let { main.postDelayed(it, 80) }
+                return
+            }
             pendingTap = null
-            if (!current()) return@Runnable
+            if (!current()) return
             worker.execute {
                 val result = RootAccess.tap(pick.x, pick.y) {
                     // Drain any projection frame queued during the delay or su prompt.
                     if (current()) readLatest()
-                    if (!current()) false else {
+                    if (!current() || !target.confirmed(SystemClock.uptimeMillis())) false else {
                         tapGate.record(pick, SystemClock.uptimeMillis())
                         true
                     }
@@ -124,18 +138,19 @@ class LiveService : Service() {
                     when (result) {
                         RootAccess.Result.SENT -> if (version == revision)
                             feedback.ready("已点击首选 · 等待牌面更新")
-                        RootAccess.Result.STALE -> Unit
-                        RootAccess.Result.WRONG_WINDOW -> if (current())
-                            feedback.ready("未确认微信或抖音前台 · 仅提示")
+                        RootAccess.Result.STALE -> if (current())
+                            feedback.ready("未确认最新牌面 · 请手动点牌")
                         RootAccess.Result.FAILED -> {
                             RootAccess.enabled = false
                             RootAccess.granted = false
                             feedback.ready("自动点击已关闭 · 请重新检测 Root")
                         }
                     }
+                    if (tapTarget === target) tapTarget = null
                 }
             }
         }
+        val task = Runnable { attempt() }
         pendingTap = task
         main.postAtTime(task, at)
     }
@@ -503,7 +518,13 @@ class LiveService : Service() {
                 handedOff = true
                 return
             }
-            if (!changed(pixels, plane.rowStride)) return
+            if (!changed(pixels, plane.rowStride)) {
+                // Only a new projection image that passed the board and tray
+                // checks can validate this target. Never reuse a deferred image.
+                if (fresh != null && controls?.interacting == false)
+                    tapTarget?.observe(pixels, plane.rowStride, SystemClock.uptimeMillis())
+                return
+            }
             scanArea = null
             revision++
             if (boardSeen && !awaitingDeal) feedback.waiting("等待牌面稳定", "画面持续变化，等待稳定")

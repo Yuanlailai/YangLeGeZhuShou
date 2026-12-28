@@ -66,19 +66,19 @@ internal object RootAccess {
         }
     }.getOrDefault(false)
 
-    enum class Result { SENT, STALE, WRONG_WINDOW, FAILED }
+    enum class Result { SENT, STALE, FAILED }
 
-    // Check focus *after* su starts. Wait for a final main-thread frame check
-    // before allowing this one command to proceed. No taps queue in the shell.
+    // Wait until su is ready before the final frame check. Mini-game windows
+    // do not have a reliable host package or process name.
     fun tap(x: Int, y: Int, current: () -> Boolean): Result = runCatching {
         val command = """
             [ "$(id -u)" = 0 ] || exit 1
-            dumpsys window | grep -m 1 'mCurrentFocus=' || echo unknown
+            echo READY
             read answer && [ "${'$'}answer" = go ] && /system/bin/input tap $x $y
         """.trimIndent()
         shell(command, 4000) { process ->
-            val focus = process.inputStream.bufferedReader().readLine() ?: return@shell Result.FAILED
-            if (!TapPolicy.gameWindow(focus)) return@shell Result.WRONG_WINDOW
+            if (process.inputStream.bufferedReader().readLine()?.trim() != "READY")
+                return@shell Result.FAILED
             val checked = CountDownLatch(1)
             var valid = false
             main.post {
