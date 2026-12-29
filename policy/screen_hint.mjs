@@ -144,6 +144,10 @@ export function createRunner(Session) {
     return input=>{
         log.windowed=!!input.windowed;
         delete input.windowed;
+        // A display preference can change on a duplicate observation. Keep
+        // it out of the replay log and never cache the displayed sequence.
+        const multiStep=input.multiStep===true;
+        delete input.multiStep;
         // This proof belongs only to a verified checkpoint event. Live
         // observations must supply the actual intervening frame.
         delete input.repeatTray;
@@ -158,6 +162,10 @@ export function createRunner(Session) {
             if(result.outOfSync)result.restoredFrame=log.lastVerified;
             if(input.reviveOverride)result.reviveOverride=true;
             if(input.reviveUncertain)result.reviveUncertain=true;
+        }
+        if(multiStep && game && result?.index!=null){
+            const picks=game.multiPick?.(result);
+            if(picks)return {...result,multiPick:picks};
         }
         return result;
     };

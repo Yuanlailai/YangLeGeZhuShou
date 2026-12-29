@@ -5,7 +5,7 @@ import {routeToBonus,rewardEstimate,rewardWeights} from './supply_gold_route.mjs
 
 // Optional public-only experiment. A visible, still blocked gold face can
 // serve as a cue to prepare distinct tray faces before its timer starts.
-export function prepareReward(v,memory,plan,ticking) {
+export function prepareReward(v,memory,plan,ticking,report=null) {
     const load=v.tray.length;
     // Slot seven is legal for the payout. Do not add a filler just to
     // occupy the sixth slot when the last revival has been spent.
@@ -25,6 +25,7 @@ export function prepareReward(v,memory,plan,ticking) {
     const count=new Uint16Array(18);
     if(plan.copies) for(const c of v.cards) if(c.face && (c.ready || plan.known)) count[c.face]++;
     let best=null,score=-Infinity;
+    const scores=report ? Array(v.cards.length).fill(null) : null;
     v.cards.forEach((c,i)=>{
         if(!c.ready || c.reserve || c.face===17 || v.tray.includes(c.face) || avoid?.has(c.id)) return;
         const size=plan.work ? memory.shape.work[memory.slots.get(c.id)]??0 : 0;
@@ -32,8 +33,10 @@ export function prepareReward(v,memory,plan,ticking) {
         const benefit=2*quality.faceValue(c.face,1,local);
         const value=rewardWeights.match*benefit+rewardWeights.source*local+
             depths[i]+(plan.work??0)*Math.sqrt(size)-(plan.copies??0)*(count[c.face]-1);
+        if(scores)scores[i]=value;
         if(value>score) {best=c.id;score=value;}
     });
+    if(best!==null)report?.(scores,'bonus');
     return best;
 }
 
@@ -136,12 +139,12 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
             const chase=options.chase;
             if(chase && v.collected>=10-chase.need &&
                (typeof pick==='string' || v.tray.length>=(chase.load??0))) {
-                const planned=routeToBonus(v,policy.memory,chase);
+                const planned=routeToBonus(v,policy.memory,chase,reportScores);
                 if(planned!==null) return planned;
             }
             const gold=v.cards.filter(c=>c.gold && c.ready).sort((a,b)=>a.gold-b.gold);
             if(!gold.length && v.collected===9 && options.reward?.prepare)
-                return prepareReward(v,policy.memory,options.reward,false)??pick;
+                return prepareReward(v,policy.memory,options.reward,false,reportScores)??pick;
             if(!gold.length) return pick;
             const held=v.tray.filter(f=>f===17).length;
             // Optional policy for a deadline that the ordinary beam ignores.
@@ -154,7 +157,7 @@ export function supplyGoldForShape(shape,options,history=[],opening=null,observe
             }
             if(v.collected===9) {
                 if(gold.at(-1).gold>1 && v.tray.length<6)
-                    return prepareReward(v,policy.memory,options.reward??{},true)??gold[0].id;
+                    return prepareReward(v,policy.memory,options.reward??{},true,reportScores)??gold[0].id;
                 return gold[0].id;
             }
             // A timer-aware beam has already scheduled every reachable gold.

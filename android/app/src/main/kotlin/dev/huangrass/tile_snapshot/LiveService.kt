@@ -594,6 +594,10 @@ class LiveService : Service() {
             } == true
         }
         if (!changed) return false
+        val current = layer
+        if (old != null && current != null && current.keepNumbers(old, next) {
+                if (layer === current) refreshOpening()
+            }) return false
         signature = next
         return true
     }

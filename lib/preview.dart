@@ -13,10 +13,14 @@ const gold = Color(0xffffd160);
 
 // Positions on the captured client area. The layer never contains the screenshot.
 class PositionMarks extends CustomPainter {
-  PositionMarks(this.board, this.limit) : focus = HintFocus.from(board);
+  PositionMarks(this.board, this.limit, {this.skip = 0})
+      : focus = skip == 0
+            ? HintFocus.from(board)
+            : HintFocus.onTile(board.tiles[board.numbered[skip]]);
   final HintFocus? focus;
   final Board board;
   final int limit;
+  final int skip;
   static const _yellow = Color(0xffffdf36);
   static const _dark = Color(0xff142521);
   static const _names = ['移出', '撤回', '洗牌'];
@@ -35,7 +39,8 @@ class PositionMarks extends CustomPainter {
     final rect = Rect.fromCenter(
         center: center, width: f.width * scale, height: f.height * scale);
     final path = RRect.fromRectAndRadius(rect, Radius.circular(d * .14));
-    final stroke = (d * .083).clamp(3.0, 15.0);
+    final group = board.numbered.isNotEmpty;
+    final stroke = (d * (group ? .063 : .083)).clamp(3.0, 15.0);
     final pen = Paint()
       ..style = PaintingStyle.stroke
       ..color = _dark
@@ -65,6 +70,35 @@ class PositionMarks extends CustomPainter {
           ..shader = sweep.createShader(rect));
 
     final pulse = (.5 - .5 * math.cos(phase * math.pi * 4));
+    if (group) {
+      // Compact corners leave a neighbouring blue frame unobstructed.
+      final r = .50 + pulse * .022;
+      final corner = Path()
+        ..moveTo(-r, -r + .14)
+        ..lineTo(-r, -r)
+        ..lineTo(-r + .14, -r);
+      pen
+        ..shader = null
+        ..strokeJoin = StrokeJoin.round;
+      c.save();
+      c.translate(center.dx, center.dy);
+      c.scale(d);
+      for (int i = 0; i < 4; i++) {
+        c.drawPath(
+            corner,
+            pen
+              ..strokeWidth = .095
+              ..color = _dark);
+        c.drawPath(
+            corner,
+            pen
+              ..strokeWidth = .048
+              ..color = _yellow);
+        c.rotate(math.pi / 2);
+      }
+      c.restore();
+      return;
+    }
     final distance = .59 + .096 * pulse;
     final arrow = Path()
       ..moveTo(0, 0)
@@ -165,9 +199,14 @@ class PositionMarks extends CustomPainter {
   void paintLabels(Canvas c, Size size) {
     if (board.advice['outOfSync'] == true || board.advice['intro'] == true)
       return;
+    // Scores refer to the initial position only. Never carry them over to
+    // an intermediate board while the player follows the numbered route.
+    if (skip > 0) return paintNumbers(c, size);
     final s = size.width / board.width;
     _action(c, s);
-    final ranked = board.ranked(limit);
+    final ranked = board.numbered.isNotEmpty && limit == 1
+        ? const <int>[]
+        : board.ranked(limit);
     for (int i = ranked.length - 1; i >= 0; i--) {
       final tile = board.tiles[ranked[i]];
       final w = tile.size * s;
@@ -175,16 +214,57 @@ class PositionMarks extends CustomPainter {
           center: Offset(tile.x * s, tile.y * s),
           width: w * .96,
           height: w * .96);
-      if (tile.score != null) {
-        _tag(
-            c,
-            tile.score!.toStringAsFixed(2),
-            rect.bottomCenter - Offset(0, w * (i == 0 ? .195 : .099)),
-            w * (i == 0 ? .75 : .93),
-            (w * .25).clamp(7.0, 35.0),
-            i == 0 ? _dark : Colors.white,
-            i == 0 ? _yellow : ink);
+      _tag(
+          c,
+          board.scoreLabel(ranked[i]),
+          rect.bottomCenter - Offset(0, w * (i == 0 ? .195 : .099)),
+          w * (i == 0 ? .75 : .93),
+          (w * .25).clamp(7.0, 35.0),
+          i == 0 ? _dark : Colors.white,
+          i == 0 ? _yellow : ink);
+    }
+    paintNumbers(c, size);
+  }
+
+  void paintNumbers(Canvas c, Size size) {
+    final scale = size.width / board.width;
+    for (int i = skip; i < board.numbered.length; i++) {
+      final tile = board.tiles[board.numbered[i]];
+      final d = tile.size * scale;
+      final first = i == skip;
+      final next = i == skip + 1;
+      final large = first || next;
+      final pos = Offset(tile.x * scale, tile.y * scale);
+      if (next) {
+        final ring = RRect.fromRectAndRadius(
+            Rect.fromCenter(center: pos, width: .94 * d, height: .94 * d),
+            Radius.circular(.14 * d));
+        final pen = Paint()..style = PaintingStyle.stroke;
+        c.drawRRect(
+            ring,
+            pen
+              ..color = _dark
+              ..strokeWidth = d * .099);
+        c.drawRRect(
+            ring,
+            pen
+              ..color = const Color(0xff53eeff)
+              ..strokeWidth = d * .053);
       }
+      final center = pos - Offset(0, d * (large ? .205 : .245));
+      final text = _text(
+          '${i + 1}', d * (large ? .328 : .245), first ? _dark : Colors.white);
+      c.drawCircle(center, d * (large ? .223 : .177), Paint()..color = _dark);
+      c.drawCircle(
+          center,
+          d * (large ? .194 : .15),
+          Paint()
+            ..color = first
+                ? _yellow
+                : next
+                    ? const Color(0xff0066bc)
+                    : const Color(0xff2257a2));
+      text.paint(c, center - Offset(text.width / 2, text.height / 2));
     }
   }
 }

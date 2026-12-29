@@ -300,6 +300,30 @@ class _Game {
     return result;
   }
 
+  // A shuffle replaces faces in place. A missing top, a sliding stack or
+  // a different reserve column is evidence against that transition.
+  static int? _shuffleChanges(List<Map<String, dynamic>> before,
+      List<Map<String, dynamic>> after, int pitch) {
+    if (before.length != after.length) return null;
+    final remaining = after.toSet();
+    var changed = 0;
+    for (final old in before) {
+      final tolerance = pitch * (old['blind'] == true ? .075 : .10);
+      final next = remaining
+          .where((c) =>
+              c['reserve'] == old['reserve'] &&
+              (c['x'] - old['x']).abs() < tolerance &&
+              (c['y'] - old['y']).abs() < tolerance)
+          .singleOrNull;
+      if (next == null) return null;
+      remaining.remove(next);
+      if (old['face'] == next['face']) continue;
+      if (old['reserve'] == true) return null;
+      changed++;
+    }
+    return changed;
+  }
+
   // A real endgame can have a handful of tiles in the middle too. Compare
   // sites in the same tray-relative coordinates used by the planner.
   bool _continuingSmallBoard(Board b) {
@@ -399,7 +423,8 @@ class _Game {
       // The tray transfer may be verified one capture before the button
       // darkens. Do not charge the same item on a later pick.
       final name = items.keys.elementAt(i + 1);
-      if (buttons[i] == 1 &&
+      if (name != 'shuffle' &&
+          buttons[i] == 1 &&
           b.buttons[i] == 0 &&
           available[name] == true &&
           correction == null) {
@@ -432,18 +457,23 @@ class _Game {
     if (old != null &&
         same &&
         spent.isEmpty &&
-        b.buttons.length == 3 &&
-        b.buttons[2] < 0 &&
-        oldVisible.length >= 5 &&
-        visible.length >= 5 &&
-        hand.isNotEmpty &&
-        oldVisible
-                    .where(
-                        (a) => visible.any((c) => near(a, c, pitch.toDouble())))
-                    .length *
-                3 <
-            oldVisible.length) {
-      spent.add('shuffle');
+        available['shuffle'] == true &&
+        correction == null) {
+      final dimmed = buttons[2] == 1 && nextButtons[2] == 0;
+      final changed = _shuffleChanges(oldVisible, visible, pitch);
+      final boardCount = oldVisible.length - oldReserve.length;
+      // The button can stay blue or already be gray. Count only main-board
+      // sites, and require more changes than a single missed triple.
+      final widespread = hand.isNotEmpty &&
+          changed != null &&
+          changed >= 4 &&
+          changed * 3 > boardCount * 2;
+      if (widespread || (dimmed && changed != null && changed > 0)) {
+        spent.add('shuffle');
+      } else if (dimmed && changed == 0) {
+        // Keep the falling edge until the faces catch up with the button.
+        nextButtons[2] = buttons[2];
+      }
     }
     int? nextUndo = undoFace;
     bool nextPending = pending;
@@ -524,6 +554,7 @@ class _Game {
       'undoFace': nextUndo,
       'pendingShuffle': nextPending,
       'rules': options['rules'] ?? 'auto',
+      if (options['multiStep'] == true) 'multiStep': true,
       if (options['returned'] == true) 'returned': true,
       'colorFaces': colors.toList()..sort(),
     };

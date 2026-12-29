@@ -171,9 +171,10 @@ async function simulate(){
     let checked=0,changed=0;
     if(addon){
         const run=createRequire(import.meta.url)(resolve(addon));
-        globalThis.templatePick=(map,state)=>{
+        globalThis.visibleBeam=run.visibleBeam;
+        globalThis.templatePick=(map,state,output)=>{
             const current=new Int32Array(state)[6];
-            const next=run(map,state);
+            const next=output?run(map,state,output):run(map,state);
             check(Number.isInteger(next),'Invalid native result');
             if(next!==-1){
                 checked++;
@@ -216,9 +217,9 @@ async function simulate(){
             if(frames && reviewV1)result.reviewV1=reviewV1;
             while(sim.left){
                 check(result.tape.length<size+14,'Too many actions');
-                const start=measure?performance.now():0;
+                const startedAt=measure?performance.now():0;
                 const action=s.decide(view,[]);
-                if(measure)result.times.push(Math.round((performance.now()-start)*1000));
+                if(measure)result.times.push(Math.round((performance.now()-startedAt)*1000));
                 if(review && result.tape.length===0)
                     check(selection.ordinaryPlan(s)===review,'Ineligible review policy on '+key);
                 const matched=mode==='ordinary'?s.mappedOrdinary:mode==='color'?s.mappedColor:

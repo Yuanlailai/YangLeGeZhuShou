@@ -195,23 +195,40 @@ void main() {
     expect(mobileHints(b, 1)['marks'], [
       [340, 610, 90, '首选', 'first']
     ]);
-    expect((mobileHints(b, 3)['marks'] as List)[1],
-        [780, 670, 90, '71.0', 'score']);
+    expect(mobileHints(b, 3)['marks'], [
+      [340, 610, 90, '91.00', 'first'],
+      [780, 670, 90, '71.00', 'score'],
+      [200, 550, 90, '52.00', 'score']
+    ]);
     b.apply({
       'index': 2,
       'sequence': [2, 0],
       'scores': [52, 91, 71]
     });
-    expect(mobileHints(b, 1)['marks'], [
-      [780, 670, 90, '首选', 'first']
-    ]);
-    for (final limit in [3, 110]) {
+    // A stale score array must neither move the frame nor present an
+    // alternative with a higher score than the recommendation.
+    for (final limit in [1, 3, 110]) {
       expect(mobileHints(b, limit)['marks'], [
-        [780, 670, 90, '首选', 'first'],
-        [340, 610, 90, '91.0', 'score'],
-        [200, 550, 90, '52.0', 'score']
+        [780, 670, 90, '首选', 'first']
       ]);
     }
+  });
+
+  test('a tie keeps the selected occurrence first, even for negative scores',
+      () {
+    final b = sample()
+      ..apply({
+        'index': 2,
+        'scores': [-0.12, -1.78, -0.12]
+      });
+    expect(b.ranked(1), [2]);
+    expect(b.ranked(3), [2, 0, 1]);
+    expect(b.ranked(110), [2, 0, 1]);
+    expect(mobileHints(b, 110)['marks'], [
+      [780, 670, 90, '-0.12', 'first'],
+      [200, 550, 90, '-0.12', 'score'],
+      [340, 610, 90, '-1.78', 'score']
+    ]);
   });
 
   test(
@@ -319,6 +336,9 @@ void main() {
         expect(find.text('打开截图'), findsNothing);
         expect(find.text('选择窗口'), findsNothing);
         expect(find.text('本局统计'), findsOneWidget);
+          expect(find.text('多步推荐').hitTestable(), findsOneWidget);
+          expect(find.text('会略微降低通关率').hitTestable(), findsOneWidget);
+          expect(t.widget<Switch>(find.byType(Switch)).value, isFalse);
         expect(find.text('已走 17 步'), findsOneWidget);
         expect(find.text('2/7'), findsNothing);
         expect(find.textContaining('不读取任何游戏内部数据'), findsNothing);

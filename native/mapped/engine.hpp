@@ -182,14 +182,18 @@ struct Engine {
         return i >= 0 && i < R && p.face[i] && (i < S ? p.ready.test(i) : p.top(p.handColumn(i)) == i);
     }
 
-    int recommend(const int32_t* map, size_t size, const int32_t* state, size_t count) {
+    int recommend(const int32_t* map, size_t size, const int32_t* state, size_t count,
+                  ReviewScores* report = nullptr) {
+        if (report) report->clear();
         if (!prepare(map, size)) return -1;
         Public p{};
         if (!decode(state, count, p)) return -1;
-        // Word 59 enables this turn's review. The two searches have
-        // disjoint ranges. A full tray still goes through the revive UI.
+        // Word 59: regular (0), layout plan (1), or a separate review of
+        // the selected action with only the transfer remaining (2).
         const bool paired = state[59] == 1;
-        const bool compare = interlocked::Search::applies(p, paired);
+        const bool lastMove = state[59] == 2;
+        if (lastMove && !interlocked::Search::lastMoveApplies(p)) return -1;
+        const bool compare = lastMove || interlocked::Search::applies(p, paired);
         auto canUse = [&](int a) { return Solver::legalItem(p, a, compare); };
         if (!canUse(state[6]) && !selectable(p, state[6])) return -1;
         relabel(p);
@@ -202,13 +206,17 @@ struct Engine {
             options.transfer = false;
             // The opening can replace a tile recommendation. Spending an
             // item remains the responsibility of the regular policy.
-            a = solver.check.player.review(p, options);
-            if (a < 0) a = state[6];
+            a = solver.check.player.review(p, options, report);
+            if (a < 0) {
+                if (report) report->clear();
+                a = state[6];
+            }
         } else if (compare) {
             if (!pressure) pressure.reset(new (std::nothrow) interlocked::Search());
-            a = pressure ? pressure->recommend(p, state[6], solver) : solver.decide(p, state[6]);
+            a = pressure ? pressure->recommend(p, state[6], solver, lastMove, report)
+                         : solver.decide(p, state[6], report);
         } else {
-            a = solver.decide(p, state[6]);
+            a = solver.decide(p, state[6], report);
         }
         if (canUse(a)) return a;
         if (!selectable(p, a) || a == p.lastUndo) return -1;

@@ -641,7 +641,10 @@ void main() {
     }
 
     void mappedStart(int gap,
-        {bool twin = false, bool measured = false, Json? opening}) {
+        {int gapY = 0,
+        bool twin = false,
+        bool measured = false,
+        Json? opening}) {
       engine.cloudMaps = {
         'date': '2026-12-25',
         'daily': {
@@ -653,7 +656,7 @@ void main() {
             [32, 24, true, []],
             [
               gap,
-              24,
+              24 + gapY,
               true,
               [3]
             ],
@@ -730,6 +733,106 @@ void main() {
         expect(restored['steps'], 3);
       });
     }
+
+    test('a false bend above a mapped side stack cannot block a 6 to 4 clear',
+        () {
+      // The grey edge of a neighbouring tile adds a spurious upward step
+      // before the horizontal stripes. The next face is identical.
+      final picks = [
+        for (final (i, face) in before.indexed) tile(120 + 120 * i, 180, face)
+      ];
+      final anchors = [tile(120, 420, 6), tile(360, 420, 7), tile(600, 420, 8)];
+      Json frame(int step, {int dx = 0, int dy = 0, int pan = 0}) {
+        final count = step == 7 ? 5 : 6;
+        return {
+          ...shot([], step == 7 ? after : before.take(step).toList()),
+          'pitch': 108,
+          'cards': [
+            ...picks.skip(step),
+            for (final c in anchors) {...c, 'x': c['x'] + pan},
+            {
+              ...tile(706 + dx, 960 + dy, 1),
+              'blind': true,
+              'rim': {'count': count, 'dx': 1, 'confidence': 0.9},
+              'stack': {
+                'remaining': count + 1,
+                'bolts': [],
+                'path': [
+                  [0, 0],
+                  for (int i = 0; i < count; i++) [i, -1]
+                ]
+              }
+            }
+          ]
+        };
+      }
+
+      engine.cloudMaps = {
+        'date': '2026-12-29',
+        'daily': {'layout': []},
+        'world': {
+          'mode': 'ordinary',
+          'colors': [],
+          'layout': [
+            for (final c in [...picks, ...anchors])
+              [c['x'] / 13.5, c['y'] / 13.5, false, []],
+            for (var i = 0; i < 6; i++)
+              [
+                706 / 13.5 + i,
+                960 / 13.5,
+                true,
+                [for (int j = 0; j < i; j++) picks.length + anchors.length + j]
+              ]
+          ]
+        }
+      };
+      for (int i = 0; i <= 6; i++) {
+        final r = engine.evaluate(frame(i));
+        expect(r['cloudMap']['kind'], 'world');
+        expect(r['steps'], i);
+      }
+      final saved = engine.read('round-v1.json');
+      for (final bad in [
+        frame(7),
+        frame(7, dy: -14),
+        frame(7, dx: 14, pan: 14),
+      ]) {
+        expect(engine.evaluate(bad)['outOfSync'], true);
+        expect(engine.read('round-v1.json'), saved);
+      }
+      final next = frame(7, dx: 14);
+      for (final restart in [false, true]) {
+        if (restart) engine.close();
+        final result = engine.evaluate(next);
+        expect(result['outOfSync'], isNot(true));
+        expect(result['steps'], 7);
+        expect(result['cleared'], 3);
+        expect(result['usedItem'], isNull);
+        if (restart) expect(result['restoredItems'], isNotNull);
+      }
+    });
+
+    test('a real vertical step on the map still wins over horizontal stripes',
+        () {
+      final start = mappedShot(0, []);
+      final top = start['cards'][3] as Json;
+      top['rim'] = {'count': 3, 'dx': 1, 'confidence': 0.9};
+      top['stack'] = {
+        'remaining': 4,
+        'bolts': [],
+        'path': [
+          [0, 0],
+          [0, -1],
+          [1, -1],
+          [2, -1]
+        ]
+      };
+      mappedStart(0, gapY: -1, opening: start);
+      waiting(mappedShot(10, [1]));
+      final next = mappedShot(0, [1]);
+      next['cards'][3]['y'] -= 10;
+      accepted(next);
+    });
 
     test('only one verified blind stack has another tile at its centre', () {
       mappedStart(0);

@@ -142,6 +142,17 @@ static int test(const wchar_t* path){
     CHECK(IsWindowVisible(layer) && desktopTest::GetForegroundWindow()==game);
     CHECK(renew(false)==1 && !install(ref[1],80,int(strip.size())));
     std::puts("PASS current animation, stale timestamps and patch bounds");
+    // The second target replaces the first without hiding the surface. Keep
+    // renewing its bitmap through the 800 ms wait and replace it on rescore.
+    const auto second=GetTickCount64();
+    CHECK(show(ref[0],second,w,h,marks.data())==1);
+    CHECK(install(second,165,int(strip.size())));
+    for(int tick=0;tick<9;tick++){
+        pump(160);
+        CHECK(IsWindowVisible(layer));
+        CHECK(renew(tick==4)==1 && IsWindowVisible(layer));
+    }
+    std::puts("PASS second target and pause rescore without a hidden frame");
     const LONG styles=WS_EX_TRANSPARENT|WS_EX_LAYERED|WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW|WS_EX_TOPMOST;
     CHECK((GetWindowLongW(layer,GWL_EXSTYLE)&styles)==styles);
     POINT spot{120,130};

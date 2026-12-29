@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
-import {layoutKey,needsReview,ordinaryPlan,review} from '../../policy/template_review.mjs';
+import {layoutKey,needsReview,ordinaryPlan,review,reviewLastMove} from '../../policy/template_review.mjs';
+import {knownClears} from '../../policy/tray_routes.mjs';
 import {prepareShape} from '../../policy/gold_open_play.mjs';
 import {profiles} from '../../policy/review_profiles.mjs';
 import {chooseReview} from './choose_review.mjs';
@@ -87,6 +88,74 @@ for(const n of [3,4,5,6,7])for(const held of [0,1,2])for(const free of [0,1,2,3]
 }
 assert.equal(needsReview({...v,items:{undo:true}},60),false);
 assert.equal(needsReview({...v,items:{undo:true},undo:0},60),true);
+
+// Only the last transfer gets a second comparison. Keep both caches
+// across repeated frames, even when the first review changes the pick.
+const lastMove={...v,items:{move_out:true},tray:[1,3,5],active:60};
+const requests=[];
+let answer=0;
+globalThis.templatePick=(_,buffer,output)=>{
+    const state=new Int32Array(buffer);
+    requests.push([state[59],state[6]]);
+    const values=new Float32Array(output);
+    if(state[59]===2 && answer>=0) values[answer]=8;
+    if(state[59]!==2) values.set([1,2]);
+    return state[59]===2?answer:1;
+};
+try{
+    const s=session('regular');
+    for(let i=0;i<2;i++){
+        const report={};
+        const pick=review(s,lastMove,1,false,report);
+        assert.equal(pick,2);
+        assert.deepEqual(report.scores,[1,2]);
+        assert.equal(reviewLastMove(s,lastMove,pick,report),1);
+        assert.deepEqual(report.scores,[8,null]);
+    }
+    assert.deepEqual(requests,[[0,0],[2,1]]);
+    for(const item of ['revive','undo','shuffle']){
+        const items={move_out:true,[item]:true};
+        assert.equal(reviewLastMove(s,{...lastMove,items},2),2);
+    }
+    for(const change of [{active:18},{active:168},{items:{}},{tray:[1,3]},
+        {tray:[1,2,3,4,5,6,7]},{tray:[4,4,5]}])
+        assert.equal(reviewLastMove(s,{...lastMove,...change},2),2);
+    for(const flags of [{mappedOrdinary:false,mappedColor:true},{mappedOrdinary:false,activeGold:true},
+        {replayingPick:true},{legacyBatch:true}])
+        assert.equal(reviewLastMove({...s,...flags},lastMove,2),2);
+    assert.equal(requests.length,2);
+    answer=-102;
+    assert.equal(reviewLastMove(s,{...lastMove,active:21},2),2);
+    assert.equal(reviewLastMove(s,{...lastMove,active:165,tray:[1,3,5,6]},2),'move_out');
+    assert.equal(requests.length,4);
+
+    // Both live blockers are needed to free tile 3. Choosing tile 4
+    // first or spending the transfer would forfeit a guaranteed clear.
+    const blocked=session('regular'),memory=blocked.base.memory;
+    memory.slots=new Map([[1,0],[2,1],[3,2],[4,3]]);
+    memory.shape=prepareShape({sequence:sequence.map(([x,y,t])=>[x+1,y,t]),
+        blockers:sequence.map((_,i)=>i===2?[0,1]:[])});
+    const deal={...lastMove,tray:[1,1,2,3],cards:[
+        {id:1,face:4,ready:true},{id:2,face:5,ready:true},
+        {id:3,face:1,ready:false},{id:4,face:6,ready:true}
+    ]};
+    assert.equal(knownClears(deal,memory,1,2),1);
+    assert.equal(knownClears(deal,memory,4,1),0);
+    assert.equal(reviewLastMove(blocked,deal,1),1);
+    answer=3;
+    const kept={scores:[10,4,null,7]};
+    assert.equal(reviewLastMove(blocked,{...deal,active:63},1,kept),1);
+    assert.deepEqual(kept.scores,[10,4,null,7]);
+    assert.equal(knownClears({...deal,cards:deal.cards.filter(c=>c.id!==2)},memory,1,2),0);
+    assert.equal(knownClears({...deal,lastUndo:1},memory,1,2),0);
+    const reserve={...deal,cards:deal.cards.concat(
+        {id:-1,ready:true,reserve:true,face:2},
+        {id:-2,ready:false,reserve:true,face:2,parents:[-1]})};
+    assert.equal(knownClears(reserve,memory,1,2),2);
+    const before=requests.length;
+    assert.equal(reviewLastMove(blocked,reserve,1),1);
+    assert.equal(requests.length,before);
+}finally{delete globalThis.templatePick;}
 
 function sample(wins,cost=100){
     return wins.map((w,b)=>Array.from({length:64},(_,i)=>({

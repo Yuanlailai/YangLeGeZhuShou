@@ -6,19 +6,19 @@ import {HintSession,ManualSession} from './screen_hint_session.mjs';
 import {undoSingle} from './supply_undo_single.mjs';
 import {supplyGoldForShape} from './screen_gold.mjs';
 import {protect} from './tray_routes.mjs';
-import {forecastExit,probeAtFour} from './tray_forecast.mjs';
+import {forecastExit,probeAtFour,verifyProbe} from './tray_forecast.mjs';
 import {compareExits} from './supply_escape.mjs';
-import {rememberColumns,review} from './template_review.mjs';
+import {rememberColumns,review,reviewLastMove} from './template_review.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
-import {RevealBook,plan,checkBatch,commitBatch,checkGap} from './snapshot_sequence.mjs';
+import {RevealBook,plan,checkBatch,commitBatch,checkGap,visiblePicks} from './snapshot_sequence.mjs';
 import {repeatCandidates,singleBoardSource,followRepeat,comparePicks} from './pick_recovery.mjs';
 
 const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
 const ordinary={...settings[preset.ordinary],wideBeam:true};
 const mapped={...ordinary,width:36,discount:.96,cost:2,deferLeaves:true};
-const mappedOrdinary={...mapped,transfer:{at:132,cost:48}};
+const mappedOrdinary={...mapped,transfer:{at:132,cost:48},nativeBeam:true};
 const firstBoard={...ordinary,width:30,discount:.96,cost:2,guard:31};
 const color={...ordinary,early:{width:28}};
 // A reserve top can get buried again by a second transfer. Prefer spending
@@ -52,6 +52,43 @@ function specialMode(view) {
         return 'gold';
     if (view.cards.some(c=>c.marked && !c.reserve && !c.parents.length))return 'color';
     return null;
+}
+
+// Work on the display copy only, after all guards and comparisons. A
+// relative review replaces the first score of each compared tile with
+// the same baseline plus its net gain. Zero is a real comparison result.
+function displayScores(v,initial,reviewed,choice,result) {
+    const comparison=result.exitScores ?? (result.action===choice ? reviewed.scores : null);
+    let offset=0;
+    if(comparison && !result.exitScores && reviewed.relative){
+        let best=-Infinity;
+        for(let i=0;i<v.cards.length;i++){
+            if(v.cards[i].ready && Number.isFinite(initial[i])) best=Math.max(best,initial[i]);
+        }
+        if(Number.isFinite(best)) offset=best;
+    }
+    return v.cards.map((card,i)=>{
+        if(!card.ready || (result.routes && result.routes.get(card.id)!==result.hidden))
+            return null;
+        const value=comparison?.[i];
+        return Number.isFinite(value) ? offset+value : initial[i]??null;
+    });
+}
+
+// The final action can come from a hard rule rather than a numerical
+// comparison. Resolve overrides and ties at the precision of the overlay,
+// after filtering unsafe slots and mapping back to screenshot indices.
+function overlayScores(scores,pick) {
+    if(pick==null) return scores;
+    let other=-Infinity;
+    for(let i=0;i<scores.length;i++)
+        if(i!==pick && Number.isFinite(scores[i])) other=Math.max(other,scores[i]);
+    if(!Number.isFinite(other)) return scores;
+    const top=Number(other.toFixed(2));
+    if(Number.isFinite(scores[pick]) && Number(scores[pick].toFixed(2))>top) return scores;
+    const display=scores.slice();
+    display[pick]=Number((top+.01).toFixed(2));
+    return display;
 }
 
 class PlaySession extends ManualSession {
@@ -93,16 +130,26 @@ class PlaySession extends ManualSession {
                     return null;
                 }
                 const planned=this.activeGold && !this.complete?this.goldMap.preview(observed):observed;
-                const a=ranked.decide(planned,(values,kind)=>{scores=values.slice();mode=kind;});
+                // Keep display values out of the decision. The tray guards
+                // and exit sampler must still see the original search scores.
+                const reviewed={};
+                const a=ranked.decide(planned,(values,kind,prefix)=>{
+                    if(kind==='bonus' || kind==='escape'){
+                        reviewed.scores=values;
+                        reviewed.relative=kind==='escape';
+                    }
+                    else {scores=values.slice();mode=kind;this.prefix=prefix;}
+                });
                 scores.length=v.cards.length;
-                const choice=review(this,planned,a);
+                const first=review(this,planned,a,false,reviewed);
+                const choice=reviewLastMove(this,planned,first,reviewed);
                 const result=protect(planned,this.base.memory,choice,scores);
-                if(this.mappedOrdinary || this.mappedColor) {
-                    forecastExit(planned,this.base.memory,result,this.mappedColor ? this.world.colors : null);
-                }
-                if(this.mappedColor || this.remaining?.template)
+                const colors=this.mappedColor ? this.world.colors : null;
+                if(this.mappedOrdinary || colors)
+                    forecastExit(planned,this.base.memory,result,colors);
+                if(colors || this.remaining?.template)
                     probeAtFour(planned,this.base.memory,result);
-                if(this.mappedOrdinary || (this.mappedColor && this.world.colors.remaining<=1) ||
+                if(this.mappedOrdinary || colors?.remaining<=1 ||
                    this.remaining?.template)
                     compareExits(planned,this.base.memory,result,scores);
                 if(planned!==observed && result.checked && result.hidden && v.tray.length===5)
@@ -116,24 +163,17 @@ class PlaySession extends ManualSession {
                 }
                 if(evidence?.doubt && result.checked && result.hidden && v.tray.length===5)
                     result.risk='领奖后原位可能还有一层。取一张后先截图，确认暗牌已露出。';
+                verifyProbe(planned,this.base.memory,result,scores,colors);
                 this.check=result;
+                if (result.checked && result.action===null) {
+                    report?.(scores.fill(null),null);
+                    return null;
+                }
                 const chosen=v.cards.findIndex(c=>c.id===result.action);
                 const probe=chosen>=0 && result.checked && !result.routes && !!result.risk;
-                if (probe) {
-                    // Scores for other speculative moves are not verified exits.
-                    scores.fill(null);
-                } else if (result.routes) {
-                    // Never show a tempting score for a route rejected here.
-                    for (let i=0;i<scores.length;i++)
-                        if (result.routes.get(v.cards[i].id)!==result.hidden) scores[i]=null;
-                }
-                // The exact endgame and bonus planners can choose directly,
-                // without running the scoring beam. Do not invent a score.
-                if (chosen>=0 && !Number.isFinite(scores[chosen])) {
-                    const observed=this.base.memory.pressure(v);
-                    scores[chosen]=observed[chosen];
-                    mode='pressure';
-                }
+                // A probe has no verified alternatives.
+                if(chosen<0 || probe) scores.fill(null);
+                else scores=displayScores(v,scores,reviewed,choice,result);
                 report?.(scores,probe ? 'probe' : result.changed ? 'clear' : mode);
                 return result.action;
             }
@@ -196,10 +236,18 @@ class PlaySession extends ManualSession {
         return obs;
     }
     decide(view,scores,index) {
+        this.prefix=null;
         // Full learned maps reuse the pressure function on the next frame.
         const memory=this.base.memory,original=memory.pressure;
         try{
-            return super.decide(view,scores,index);
+            const action=super.decide(view,scores,index);
+            // Only after the seventh-slot check do we know whether a probe
+            // or forced exit was the sole remaining unscored recommendation.
+            if(typeof action==='number' && scores && !scores.some(Number.isFinite)){
+                const obs=this.observation;
+                scores[index ? index[action] : action]=memory.pressure(obs.v)[obs.index.indexOf(action)];
+            }
+            return action;
         }finally{
             if(this.complete)memory.pressure=original;
         }
@@ -350,7 +398,8 @@ export class PlayHint extends HintSession {
         const issue=s.remaining?.save();
         const waiting=this.pendingBonus();
         return {...r,...s.world.status(s.mode),profile:s.mode,detected:s.detected,
-            ...(waiting ? {index:null,item:null,scores:r.scores.map(()=>null),awaitingMove:true} : {}),
+            scores:waiting ? r.scores.map(()=>null) : overlayScores(r.scores,r.index),
+            ...(waiting ? {index:null,item:null,awaitingMove:true} : {}),
             cloudMap:this.history?.original?.cloud,
             checked:!waiting && !!s.check?.checked,risk:waiting ? '等待闪电奖励结束。' : s.check?.risk,rerouted:!!s.check?.changed,
             paid:!!this.paid,visibleStacks:s.goldMap?.stacks.status()??[],
@@ -363,6 +412,9 @@ export class PlayHint extends HintSession {
 // button. A second view of a settling board never records another pick.
 class SnapshotHint extends PlayHint {
     static Checkpoint=SnapshotCheckpoint;
+    multiPick(result){
+        return visiblePicks(this,result);
+    }
 
     constructor(input,history=null){
         super(input,history);

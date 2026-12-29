@@ -76,6 +76,7 @@ class ReviewPage extends StatefulWidget {
       this.cloud,
       this.live,
       this.loadWindows = listGameWindows,
+      this.hints,
       this.planner});
   final CaptureFrame? grab;
   final SaveFrame? save;
@@ -83,12 +84,13 @@ class ReviewPage extends StatefulWidget {
   final MethodChannel? live;
   final Future<List<GameWindow>> Function() loadWindows;
   final Planner? planner;
+  final GameHints? hints;
   @override
   State<ReviewPage> createState() => _ReviewState();
 }
 
 class _ReviewState extends State<ReviewPage> {
-  final _hints = GameHints();
+  late final _hints = widget.hints ?? GameHints();
   GameWindow? _window;
   WindowKey? _source;
   bool _hasUpdate = false;
@@ -193,6 +195,8 @@ class _ReviewState extends State<ReviewPage> {
   Map<String, bool> _items = {for (final key in items.keys) key: true};
   Map<String, dynamic> _status = {};
   ScanResult? _position;
+  PickRun? _continuing;
+  bool _fastCapture = false;
   Board? get _board => _position?.board;
   int? _liveId;
   LiveTrace? _liveTrace;
@@ -209,6 +213,8 @@ class _ReviewState extends State<ReviewPage> {
   String? _lastLiveWarning;
   int _version = 0;
   late int _limit = _live == null ? 3 : 1;
+  bool? _multiStepPreference;
+  bool get _multiStep => _multiStepPreference ?? false;
   Completer<void>? _sampling;
   String _notice = '';
   Diagnostic? _report;
@@ -258,6 +264,41 @@ class _ReviewState extends State<ReviewPage> {
       ..showSnackBar(SnackBar(content: Text(text)));
   }
 
+  Future<void> _loadMultiStep() async {
+    try {
+      final file = File('${(await _dataFolder()).path}/multi-step.txt');
+      if (!mounted || _multiStepPreference != null) return;
+      if (file.existsSync() && file.readAsStringSync().trim() == '1') {
+        _setMultiStep(true, save: false);
+      }
+    } on Exception {
+      // Missing or unreadable preferences leave single-step hints enabled.
+    }
+  }
+
+  Future<void> _setMultiStep(bool enabled, {bool save = true}) async {
+    _hints.clear();
+    setState(() {
+      _multiStepPreference = enabled;
+      if (_monitor && !_manual && _issue == null) {
+        _version++;
+        _stability.reset();
+        _retirePosition();
+      }
+    });
+    if (_monitor && _live != null) {
+      unawaited(_live.invokeMethod<void>('refreshOpening'));
+    }
+    if (save && !Platform.environment.containsKey('FLUTTER_TEST')) {
+      try {
+        final file = File('${(await _dataFolder()).path}/multi-step.txt');
+        file.writeAsStringSync(_multiStep ? '1' : '0');
+      } on Exception {
+        if (mounted) _message('多步推荐设置仅在本次运行生效。');
+      }
+    }
+  }
+
   Future<Map<String, dynamic>> _plan(Board b,
       [Map<String, dynamic> options = const {}, PlanProgress? progress]) async {
     // Also check on capture in case the device was asleep at midnight.
@@ -268,6 +309,7 @@ class _ReviewState extends State<ReviewPage> {
             b,
             {
               if (_betweenBoards) 'returned': true,
+              if (_multiStep) 'multiStep': true,
               ...options,
             },
             progress);
@@ -282,6 +324,7 @@ class _ReviewState extends State<ReviewPage> {
   }
 
   void _retirePosition() {
+    _continuing = null;
     _accepted = false;
     _liveId = null;
     final b = _board;
@@ -399,7 +442,10 @@ class _ReviewState extends State<ReviewPage> {
       if (!mounted) return;
       final testing = Platform.environment.containsKey('FLUTTER_TEST');
       if (!testing || widget.cloud != null) _syncMaps();
-      if (!testing) _checkAtStartup();
+      if (!testing) {
+        _loadMultiStep();
+        _checkAtStartup();
+      }
     });
     if (_live != null) {
       _live.setMethodCallHandler((call) async {
@@ -570,6 +616,16 @@ class _ReviewState extends State<ReviewPage> {
     _items = {for (final key in items.keys) key: true};
   }
 
+  // Sample more often only while a numbered group is visible. Five short
+  // intervals cover the quiet period without slowing ordinary single picks.
+  void _scheduleGrabs(bool fast) {
+    if (_timer?.isActive == true && fast == _fastCapture) return;
+    _timer?.cancel();
+    _fastCapture = fast;
+    _timer = Timer.periodic(
+        Duration(milliseconds: fast ? 160 : 360), (_) => _grab());
+  }
+
   Future<void> _toggle() async {
     if (_starting) return;
     if (_live == null) {
@@ -577,8 +633,7 @@ class _ReviewState extends State<ReviewPage> {
         setState(() => _stopSession());
       } else {
         setState(_startSession);
-        _timer =
-            Timer.periodic(const Duration(milliseconds: 360), (_) => _grab());
+        _scheduleGrabs(false);
         _grab();
       }
       return;
@@ -772,8 +827,14 @@ class _ReviewState extends State<ReviewPage> {
     _notice = '正在核对牌面…';
   }
 
+  bool _readyForPlan(Board b) =>
+      _stability.readyForMove &&
+      (_stability.readyForAnimation || !_planner.needsExtraSettle(b, _board));
+
   Future<void> _grab() async {
     if (!_monitor || _manual || _sampling != null) return;
+    final wasNumbered =
+        _continuing != null || (_active && _board!.numbered.isNotEmpty);
     final version = _version;
     final done = _sampling = Completer<void>();
     final prior = (_messageText, _issue, _board);
@@ -810,15 +871,48 @@ class _ReviewState extends State<ReviewPage> {
         await _showFailure(b);
         return;
       }
+      bool replacing = false;
+      if (_multiStep && _issue == null && wasNumbered && f.pixels != null) {
+        final run = _continuing ??
+            (_active && _board!.numbered.isNotEmpty
+                ? PickRun(_position!)
+                : null);
+        if (run != null) {
+          final following = run.follow(f);
+          // No confirmed step yet. Leave the original image in place during
+          // a short noisy interval and check it again on the next capture.
+          if (following && run.skipped == 0) {
+            _continuing = run;
+            return;
+          }
+          if (following || run.refreshDue) {
+            _retirePosition();
+            if (b.valid) {
+              _stability.observe('valid', b, f.pixels);
+            } else {
+              _stability.reset();
+            }
+            phase = 'overlay';
+            await _hints.showRemaining(run.origin.board, b, run.skipped);
+            if (!_current(version)) return;
+            if (following || !_readyForPlan(b)) {
+              _continuing = run;
+              _notice = '按编号继续点第 ${run.skipped + 1} 张';
+              return;
+            }
+            // A pause only asks for a fresh score. Keep the checked outline
+            // until sync replaces it, even when the next choice is identical.
+            replacing = true;
+          }
+        }
+      }
       if (!b.valid) throw b.error.isEmpty ? 'board' : b.error;
       if (f.pixels != null) {
-        _hints.clear();
-        _retirePosition();
-        _stability.observe('valid', b, f.pixels);
-        if (!_stability.readyForMove ||
-            (!_stability.readyForAnimation &&
-                _planner.needsExtraSettle(b, _board))) {
-          return _settling();
+        if (!replacing) {
+          _hints.clear();
+          _retirePosition();
+          _stability.observe('valid', b, f.pixels);
+          if (!_readyForPlan(b)) return _settling();
         }
         phase = 'planner';
         // A transient mismatch must not replace the confirmed board or show
@@ -842,6 +936,8 @@ class _ReviewState extends State<ReviewPage> {
         if (_issue == null) _stability.reset();
       } else {
         if (!_active) return;
+        // A duplicate of the original board ends any pre-move uncertainty.
+        _continuing = null;
       }
       if (_report != null) {
         await _showFailure(b);
@@ -912,6 +1008,18 @@ class _ReviewState extends State<ReviewPage> {
     } finally {
       _sampling = null;
       done.complete();
+      if (mounted && _monitor && _live == null) {
+        // Read the second (confirmation) frame promptly after the last tap.
+        final confirming = wasNumbered &&
+            !_active &&
+            _source == sample?.board.window &&
+            sample?.board.valid == true;
+        _scheduleGrabs(_multiStep &&
+            _issue == null &&
+            (confirming ||
+                _continuing != null ||
+                _active && _board!.numbered.isNotEmpty));
+      }
       if (mounted && prior != (_messageText, _issue, _board)) setState(() {});
     }
   }
@@ -953,6 +1061,8 @@ class _ReviewState extends State<ReviewPage> {
         inventory: _items,
         onToggle: _manual && !_monitor ? null : _toggle,
         limit: _limit,
+        multiStep: _multiStep,
+        onMultiStep: _manual ? null : _setMultiStep,
         onLimit: (v) {
           _hints.clear();
           setState(() => _limit = v);

@@ -197,6 +197,35 @@ void main() {
     return runtime;
   }
 
+  test('multi-step is optional on a cached position and stops at six', () {
+    final runtime = engine();
+    final view = opening();
+    var i = 0;
+    for (final card in view['cards']) {
+      card['face'] = i++ ~/ 3 + 1;
+    }
+    final single = runtime.evaluate(view);
+    expect(single, isNot(contains('multiPick')));
+    final enabled = {...view, 'multiStep': true};
+    final group = runtime.evaluate(enabled);
+    final picks = group['multiPick'] as List;
+    expect(picks, hasLength(6));
+    expect(picks.toSet(), hasLength(6));
+    expect(picks.first, single['index']);
+    expect(group['scores'], single['scores']);
+    expect(group['steps'], single['steps']);
+    expect(runtime.evaluate(view), isNot(contains('multiPick')));
+    expect(runtime.evaluate(enabled)['multiPick'], picks);
+  }, skip: !native);
+
+  test('multi-step shortens the route and skips special maps', () {
+    final runtime = engine();
+    final daily = runtime.evaluate({...opening(), 'multiStep': true});
+    expect(daily['multiPick'], hasLength(4));
+    final world = runtime.evaluate({...opening('world'), 'multiStep': true});
+    expect(world, isNot(contains('multiPick')));
+  }, skip: !native);
+
   test('only matched gold maps with up to two misses start urgent', () async {
     final runtime = PolicyRuntime({
       ...sources,
@@ -270,6 +299,11 @@ globalThis.advise=message=>{
           final planner = Planner(memoryOnly: true)..cloudMaps = maps;
           try {
             final board = cloudOpening(kind, width: width, pitch: pitch);
+              // Repeated captures need distinct samples for the eight faces.
+              final stride = board.patterns.length ~/ 8;
+              for (int i = 0; i < 8; i++) {
+                board.patterns.fillRange(i * stride, (i + 1) * stride, 30 * i);
+              }
             final result = await planner.send(board);
             board.apply(result);
             expect(result['cloudMap']?['kind'], kind);
@@ -278,6 +312,16 @@ globalThis.advise=message=>{
             expect(result['complete'], true);
             expect(result['colorKnown'], daily ? 0 : 24);
             expect(board.best, isNotNull);
+              expect(board.numbered, isEmpty);
+              board.apply(await planner.send(board, {'multiStep': true}));
+              if (daily) {
+                expect(board.numbered, hasLength(4));
+                expect(board.numbered.first, result['index']);
+              } else {
+                expect(board.numbered, isEmpty);
+              }
+              board.apply(await planner.send(board));
+              expect(board.numbered, isEmpty);
           } finally {
             planner.close();
           }

@@ -1,5 +1,6 @@
 #include "tiles.h"
 #include "mapped/engine.hpp"
+#include "mapped/visible_beam.hpp"
 #include "quickjs/quickjs.h"
 #include <chrono>
 #include <cstdlib>
@@ -17,6 +18,7 @@ struct Advisor {
     Host host=nullptr;
     Clock::time_point deadline;
     std::unique_ptr<tiles::mapped::Engine> planner;
+    std::unique_ptr<tiles::mapped::VisibleBeam> visible;
     bool ready=false;
     ~Advisor(){
         if(rt)JS_UpdateStackTop(rt);
@@ -44,11 +46,11 @@ static JSValue hostCall(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
     std::free(data);
     return result;
 }
-// The policy supplies two bounded integer buffers. Keep scratch space on
-// this advisor, never on a thread shared by unrelated Dart isolates.
+// The optional third buffer receives only the root comparison, by slot.
+// Scratch space stays local to this advisor.
 static JSValue templatePick(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
     using namespace tiles::mapped;
-    if(n!=2 || !JS_IsArrayBuffer(args[0]) || !JS_IsArrayBuffer(args[1]))
+    if((n!=2 && n!=3) || !JS_IsArrayBuffer(args[0]) || !JS_IsArrayBuffer(args[1]))
         return JS_NewInt32(ctx,-1);
     auto* a=static_cast<Advisor*>(JS_GetContextOpaque(ctx));
     size_t bytes=0,length=0;
@@ -59,6 +61,14 @@ static JSValue templatePick(JSContext* ctx,JSValueConst,int n,JSValueConst* args
     std::array<int32_t,Engine::header+R> state;
     if(!bytes || bytes%sizeof(int32_t) || bytes>Engine::maxWords*sizeof(int32_t) ||
        length!=sizeof(state))return JS_NewInt32(ctx,-1);
+    ReviewScores report;
+    uint8_t* output=nullptr;
+    if(n==3 && JS_IsArrayBuffer(args[2])){
+        size_t size=0;
+        output=JS_GetArrayBuffer(ctx,&size,args[2]);
+        if(JS_HasException(ctx))return JS_EXCEPTION;
+        if(size!=sizeof(report.values))output=nullptr;
+    }
     try {
         if(!a->planner)a->planner=std::make_unique<Engine>();
         // ArrayBuffer storage is byte-addressed. Reuse an aligned copy
@@ -71,11 +81,23 @@ static JSValue templatePick(JSContext* ctx,JSValueConst,int n,JSValueConst* args
         }
         std::memcpy(state.data(),view,length);
         const auto& slots=map.empty()?known:map;
-        const int pick=a->planner->recommend(slots.data(),slots.size(),state.data(),state.size());
+        const int pick=a->planner->recommend(slots.data(),slots.size(),state.data(),state.size(),
+                                             output?&report:nullptr);
+        if(output)std::memcpy(output,report.values.data(),sizeof(report.values));
         return JS_NewInt32(ctx,pick);
     } catch(const std::bad_alloc&){
         return JS_NewInt32(ctx,-1);
     }
+}
+static JSValue visibleBeam(JSContext* ctx,JSValueConst,int n,JSValueConst* args){
+    using tiles::mapped::VisibleBeam;
+    if(n!=1 || !JS_IsArrayBuffer(args[0]))return JS_NewInt32(ctx,VisibleBeam::unsupported);
+    size_t bytes=0;
+    auto* data=JS_GetArrayBuffer(ctx,&bytes,args[0]);
+    if(!data)return JS_HasException(ctx)?JS_EXCEPTION:JS_NewInt32(ctx,VisibleBeam::unsupported);
+    auto* a=static_cast<Advisor*>(JS_GetContextOpaque(ctx));
+    if(!a->visible)a->visible.reset(new(std::nothrow) VisibleBeam);
+    return JS_NewInt32(ctx,a->visible?a->visible->run(data,bytes):VisibleBeam::unsupported);
 }
 static JSModuleDef* load(JSContext* ctx,const char* name,void* opaque){
     auto* a=static_cast<Advisor*>(opaque);
@@ -122,7 +144,8 @@ char* advise(Advisor* a,const char* input){
     JSValue global=JS_GetGlobalObject(ctx);
     if(!a->ready){
         JS_SetPropertyStr(ctx,global,"host",JS_NewCFunction(ctx,hostCall,"host",2));
-        JS_SetPropertyStr(ctx,global,"templatePick",JS_NewCFunction(ctx,templatePick,"templatePick",2));
+        JS_SetPropertyStr(ctx,global,"templatePick",JS_NewCFunction(ctx,templatePick,"templatePick",3));
+        JS_SetPropertyStr(ctx,global,"visibleBeam",JS_NewCFunction(ctx,visibleBeam,"visibleBeam",1));
         constexpr char source[]="import './entry.mjs';";
         JSValue boot=JS_Eval(ctx,source,sizeof(source)-1,"boot.mjs",JS_EVAL_TYPE_MODULE);
         if(JS_IsException(boot)){JS_FreeValue(ctx,global);return failure(ctx);}

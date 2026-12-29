@@ -178,13 +178,16 @@ void main() {
     b.apply({
       'sequence': [1, 0],
       'index': 1,
-      'scores': [95.12, 44.3, 2.8, -2]
+      'scores': [183.18, 1104.09, 666.86, 496.84]
     });
+    expect(b.ranked(3), [1, 2, 3]);
+    expect(b.ranked(110), [1, 2, 3, 0]);
+    expect(b.scoreLabel(1), '1104.09');
     for (final limit in [1, 3, 110]) {
       await paint(limit);
       expect(alpha(210, 155), 255);
       expect(alpha(80, 95), 0);
-      expect(alpha(80, 121), limit == 1 ? 0 : 255);
+      expect(alpha(80, 121), limit == 110 ? 255 : 0);
       expect(alpha(80, 110), 0);
       expect(alpha(210, 170), 0);
     }
@@ -305,7 +308,15 @@ void main() {
       calls++;
       throw 'window';
     }));
-    expect(find.byType(Switch), findsNothing);
+    final multi = find.byType(Switch);
+    expect(tester.widget<Switch>(multi).value, isFalse);
+    expect(find.textContaining('会略微降低通关率'), findsOneWidget);
+    await tester.tap(multi);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(multi).value, isTrue);
+    await tester.tap(find.text('多步推荐'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(multi).value, isFalse);
     expect(find.text('截图评分'), findsNothing);
     expect(find.text('本局统计').hitTestable(), findsOneWidget);
     expect(find.textContaining('共享整个屏幕'), findsNothing);

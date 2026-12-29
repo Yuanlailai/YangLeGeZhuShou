@@ -141,13 +141,14 @@ struct Safety {
 struct Competent {
     Strategy core;
     Safety saf;
-    int rapid(const Public& p) const {
+    int rapid(const Public& p, ReviewScores* report = nullptr) const {
         int best = -1;
         float work = -1;
         p.ready.each([&](int i) {
             int f = p.face[i];
             if (p.tray.count[f] != 2) return;
             float q = p.g->slot[i].root * (p.g->slot[i].blind ? 1.35f : 1.f);
+            if (report) report->set(i, q);
             if (q > work) {
                 work = q;
                 best = i;
@@ -156,6 +157,7 @@ struct Competent {
         for (int col = 0; col < 3; col++)
             if (p.reserve[col] && p.tray.count[p.face[p.top(col)]] == 2) {
                 float q = p.reserve[col] == 2 ? 1.f : .1f;
+                if (report) report->set(p.top(col), q);
                 if (q > work) {
                     work = q;
                     best = p.top(col);
@@ -163,7 +165,7 @@ struct Competent {
             }
         return best;
     }
-    int review(const Public& p, Options opt) {
+    int review(const Public& p, Options opt, ReviewScores* report = nullptr) {
         auto& b = core.b;
         auto& pick = core.pick;
         auto& d = core.d;
@@ -171,7 +173,7 @@ struct Competent {
         auto m = p.items;
         if (load == 7) return m.revive ? REVIVE : STOP;
         if (load == 6) {
-            int a = rapid(p);
+            int a = rapid(p, report);
             if (a >= 0) return a;
             if (!m.revive) {
                 if (m.move) return MOVE;
@@ -223,7 +225,7 @@ struct Competent {
             }
             if (choice >= 0) return d.t[choice].site;
         }
-        return fallback(d, p, opt, b, pick);
+        return fallback(d, p, opt, b, pick, report);
     }
 };
 } // namespace tiles::mapped

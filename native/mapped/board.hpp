@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <array>
 #include <iterator>
+#include <limits>
 #include <cstddef>
 #include <cassert>
 #include <cmath>
@@ -26,6 +27,16 @@ constexpr int S = 320; // board occurrences
 constexpr int W = S / 64;
 constexpr int R = S + 6; // two transfers into three reserve columns
 constexpr int K = 18;    // unknown, sixteen regular faces, lightning
+
+// Output only. Indices are template slots (including reserve tops), never
+// local beam indices. A skipped or pruned move has no comparable score.
+struct ReviewScores {
+    std::array<float, R> values;
+    void clear() { values.fill(std::numeric_limits<float>::quiet_NaN()); }
+    void set(int site, float value) {
+        if (site >= 0 && site < R) values[site] = value;
+    }
+};
 
 #if defined(_MSC_VER) && !defined(__clang__)
 inline int pop(u64 x) {

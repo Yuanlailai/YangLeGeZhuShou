@@ -17,6 +17,17 @@ export class TemplateRound {
     undo(c) {
         if (!this.taken.delete(c.slot)) throw Error('unexpected template undo');
     }
+    followsRim(slot,dx,covered,taken) {
+        const [x,y]=this.slots[slot];
+        const next=covered.filter(j=>{
+            const [u,v,blind,parents]=this.slots[j];
+            return blind && Math.max(Math.abs(u-x),Math.abs(v-y))<this.pitch*.30 &&
+                parents.every(p=>p===slot || taken.has(p));
+        });
+        if(next.length!==1)return false;
+        const [u,v]=this.slots[next[0]];
+        return Math.abs((u-x)/this.pitch-dx/8)<.025 && Math.abs(v-y)<this.pitch*.025;
+    }
     project(view,taken=this.taken) {
         if (view.pitch!==this.pitch) return null;
         const bright=new Set(), covered=[];
@@ -52,6 +63,12 @@ export class TemplateRound {
                 // Keep the raw observation intact for checkpoint replay.
                 if (!card.blind && (card.rim || card.stack)) {
                     delete card.rim;
+                    delete card.stack;
+                } else if (!dark && card.rim?.dx && card.stack?.path?.[1]?.[1] &&
+                    !card.stack.bolts?.length && this.followsRim(slot,card.rim.dx,covered,taken)) {
+                    // A neighbouring edge can add a false vertical turn to
+                    // the measured path. Keep the independently measured rim
+                    // only when the unique next layer agrees with it.
                     delete card.stack;
                 }
             }
