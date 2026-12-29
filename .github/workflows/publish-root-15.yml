@@ -50,7 +50,7 @@ jobs:
           17368cf9c33acbfe1dea52181d78c232483baf0c
           PARTS
           while read -r sha; do
-            gh api "repos/$GH_REPO/git/blobs/$sha" -H 'Accept: application/vnd.github.raw+json' >> "$apk"
+            gh api "repos/$GH_REPO/git/blobs/$sha" --jq '.content' | base64 --decode >> "$apk"
           done < parts
           echo "d7ff3df02ae3376798a504319ca351221d5e7be200e731e5d5cad0b1e6d57944  $apk" > "$apk.sha256"
           sha256sum --check "$apk.sha256"
