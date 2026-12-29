@@ -1,0 +1,81 @@
+name: Publish Android v1.0.15-root.3
+on:
+  push:
+    branches: ['release/v1.0.15-root.3']
+permissions:
+  contents: write
+jobs:
+  publish:
+    if: github.repository == 'Yuanlailai/YangLeGeZhuShou'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Verify the signed APK and publish the source revision
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          export GH_PROMPT_DISABLED=1
+          apk='YangLeGeZhuShou-1.0.15-root.3-arm64-v8a.apk'
+          tag='v1.0.15-root.3'
+          cat > parts <<'PARTS'
+          c0bc1cb20ed5e0bc3a11b6758b5eee680c6b459d
+          c11ea63fbfac062854091c5fde09f1fc99177494
+          59078f758daf9e4c09b99fe1b46b6d022b8a4a00
+          bb662da36bd4cba578daf1e01112e9fbcad70a8a
+          bca0fa677522be59eddabe38a608d8c40b48cbda
+          994fb2d2e4578bed67495b0738cfbe2bf03194a8
+          49e474ec972b5cf96223f03093d3791c0b9794c0
+          03589021ed9df74f231f9885a33061fd28695759
+          43c61a919c13b457ef183d5d66eacc6cb7441abd
+          67b11d42b198216f7f4cc23d01bf2dec16af4330
+          47e9154bb7e62e28d9de2acb0ae8cb3bcd94a70b
+          17d82eb386b4c17c8e6d774f095b84f317799d8e
+          4785939d44f2793d9c2a19163a37fa5f37992a64
+          5dddf691dd9e3bcd37e6ff8f7553f11cddff0513
+          c04cf71058577c86b0ef7225597729cbca3e8f3c
+          ac042e6d2eac778a725521d65d3955c6aaabbb1b
+          4bedf8f6e54d453d301b308aa799e5e95eb17d3d
+          c8576a05c9bac3b896d84041ae22ef27bea71e2b
+          8727ef50072ab5279a3c5218058e36d5d6a6d6c8
+          137952f3f44d72ab2593dc7b78a3a2d337a7fc53
+          4a394039abbc999f14ec0650836b29f6294ea10a
+          72eb4ad7122789509357ca61531634bfc278f74e
+          aee4ca96b7ff205a926ab3674bdd678faa0ffbf8
+          ed7337e8b6b4cd0a4be739395f64a2b04f99ba99
+          1fab9cdcb0396d6bbfa6b4f3222767f3c9c3fcea
+          ecee9ec92ec7f8530cd88fbb2258a7b142fc783f
+          b3660f32e108fd8182120fc5337621c9fb0af910
+          12d915815d0bfe53bc8ee3beca1c26eda4b782e3
+          PARTS
+          while read -r sha; do
+            gh api "repos/$GH_REPO/git/blobs/$sha" --jq '.content' | base64 --decode >> "$apk"
+          done < parts
+          echo "0eaafd66484a120f3ec5ecc9347dfd6acbdd125782b49a90c48c29cc57ab400f  $apk" > "$apk.sha256"
+          sha256sum --check "$apk.sha256"
+          cat > notes.md <<'NOTES'
+          适用于 Android ARM64 设备。下载下方 APK 即可覆盖安装同签名的 Root 旧版，可与上游普通版共存。
+
+          ## 取牌核对修复
+
+          - **P01 · 云地图与实际画面不符**　普通模式下，取走一张牌后，如果底槽和其他明牌完全吻合，助手会核实云地图预计露牌的位置。确认稳定画面中该处为纯色草地后，保留步数和道具，改按实际画面继续本局评分。本局不再使用云地图的隐藏牌布局和多步推荐。
+          - **P04 · 三消后露出新牌**　当普通牌被误识别为叠牌时，助手会结合底槽消除结果、唯一露出的相邻牌和其他明牌的位置核对取牌。若另一堆也在移动或取牌来源仍不明确，自动点击会继续暂停。
+          - 细分异常提示，区分底槽已吻合但仍需核对的叠牌、位移和地图空位。
+
+          ## 使用和验证
+
+          在首页展开「Root 自动点击」，检测并授权后打开「自动点击金框首选」。离开游戏或查看牌局截图、录像前，请点悬浮小羊暂停，避免误触。
+
+          已通过 366 项 Flutter 测试、截图回放及 APK 签名校验。尚未在 Root 真机上验证。
+
+          **APK SHA-256** `0eaafd66484a120f3ec5ecc9347dfd6acbdd125782b49a90c48c29cc57ab400f`
+          NOTES
+          gh release create "$tag" "$apk" "$apk.sha256" --target 87ccf6fa36a5cb1166ab7102031dd99adf230337 --title '羊了个助手 Root 版 1.0.15-root.3' --notes-file notes.md --latest
+
+          gh release view "$tag" --json url,isDraft,isPrerelease,assets,targetCommitish
+          gh release download "$tag" --dir verified
+          (cd verified && sha256sum --check "$apk.sha256")
+          cmp "$apk" "verified/$apk"
+          cmp "$apk.sha256" "verified/$apk.sha256"
