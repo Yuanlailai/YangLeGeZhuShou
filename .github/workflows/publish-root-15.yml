@@ -72,9 +72,12 @@ jobs:
 
           **APK SHA-256** `0eaafd66484a120f3ec5ecc9347dfd6acbdd125782b49a90c48c29cc57ab400f`
           NOTES
-          gh release create "$tag" "$apk" "$apk.sha256" --target 87ccf6fa36a5cb1166ab7102031dd99adf230337 --title '羊了个助手 Root 版 1.0.15-root.3' --notes-file notes.md --latest
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" "$apk" "$apk.sha256" --target 87ccf6fa36a5cb1166ab7102031dd99adf230337 --title '羊了个助手 Root 版 1.0.15-root.3' --notes-file notes.md --latest
+          fi
 
           gh release view "$tag" --json url,isDraft,isPrerelease,assets,targetCommitish
+          test "$(gh api "repos/$GH_REPO/git/ref/tags/$tag" --jq '.object.sha')" = 87ccf6fa36a5cb1166ab7102031dd99adf230337
           gh release download "$tag" --dir verified
           (cd verified && sha256sum --check "$apk.sha256")
           cmp "$apk" "verified/$apk"
