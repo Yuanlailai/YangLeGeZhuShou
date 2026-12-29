@@ -208,6 +208,75 @@ void main() {
       engine.evaluate(shot([stack(0), tile(180, 630, 1)], before));
       accepted(shot([stack(8)], after));
     });
+
+    // P04, level 104130. Both visible corn tiles fit the tray, but only
+    // the upper one vanishes. The carrot is half a cell down and left.
+    Json cornBoard(bool picked, {bool stripes = false}) {
+      return {
+        ...shot([], picked ? [1, 1, 2, 2] : [1, 1, 2, 2, 7, 7]),
+        'pitch': 108,
+        'cards': [
+          {...stack(0, x: 315, y: 130, dir: -1, depth: 7), 'face': 3},
+          {...stack(0, x: 571, y: 130, depth: 8), 'face': 4},
+          tile(342, 454, 5),
+          if (picked)
+            tile(558, 454, 3)
+          else if (stripes)
+            {...stack(0, x: 612, y: 400, depth: 3, dir: -1), 'face': 7}
+          else
+            tile(612, 400, 7),
+          tile(396, 724, 3),
+          tile(504, 724, 6),
+          tile(126, 886, 7),
+          tile(666, 886, 8),
+          tile(396, 940, 4),
+          tile(504, 940, 4),
+          tile(126, 993, 4),
+          tile(234, 993, 8),
+          tile(666, 993, 3),
+        ],
+      };
+    }
+
+    for (final stripes in [false, true]) {
+      test('triple reveals an offset carrot (stripes=$stripes)', () {
+        engine.evaluate(cornBoard(false, stripes: stripes));
+        accepted(cornBoard(true));
+        expect(engine.evaluate(cornBoard(true))['cleared'], 3);
+      });
+    }
+
+    test('a triple still needs a unique reveal and stationary survivors', () {
+      engine.evaluate(cornBoard(false, stripes: true));
+      final missing = cornBoard(true)..['cards'].removeAt(3);
+      waiting(missing);
+      expect(engine.evaluate(missing)['comparison']['reason'], 'tripleStack');
+      waiting(cornBoard(true)..['cards'][3]['x'] = 450);
+      waiting(cornBoard(true)..['cards'][3]['x'] = 604);
+      waiting(cornBoard(true)..['cards'][1]['x'] += 13);
+      waiting(cornBoard(true)..['cards'].removeAt(6));
+      waiting(cornBoard(true)..['cards'][6]['face'] = 3);
+      waiting(cornBoard(true)..['cards'][3]['marked'] = true);
+      waiting(cornBoard(true)..['cards'][3]['face'] = 7);
+      final wrongPair = cornBoard(true)..['tray'] = [1, 1, 7, 7];
+      expect(engine.evaluate(wrongPair)['outOfSync'], isTrue);
+      accepted(cornBoard(true));
+    });
+
+    test('a single added tile cannot override a missing stack', () {
+      final start = cornBoard(false, stripes: true)..['tray'] = [1, 1, 2, 2];
+      engine.evaluate(start);
+      waiting(cornBoard(true)..['tray'] = [1, 1, 2, 2, 7]);
+    });
+
+    test('a second stack moving during a triple stays pending', () {
+      engine.evaluate(cornBoard(false));
+      final slide = cornBoard(true)..['cards'][1]['x'] += 9;
+      slide['cards'][1]['stack']['remaining'] = 7;
+      waiting(slide);
+      expect(engine.evaluate(slide)['comparison']['reason'], 'tripleMotion');
+      accepted(cornBoard(true));
+    });
     test('a changed stack face identifies the pick beside a noisy twin', () {
       final other = stack(0, x: 180);
       engine.evaluate(shot([stack(0), other], before));

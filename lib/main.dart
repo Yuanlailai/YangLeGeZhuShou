@@ -745,6 +745,17 @@ class _ReviewState extends State<ReviewPage> {
         pixels = await _errorPixels(id);
         trace.enter(null);
         if (!_current(version) || pixels == null) return null;
+        // Android has verified one second of stability for this exact ID.
+        // Send only the confirmed empty coordinates back to the planner.
+        if (result != null && problem?.code == 'P01') {
+          final empty = emptyMapReveal(b, pixels);
+          if (empty != null) {
+            result = await _plan(b, {'emptyReveal': empty}, trace.planning);
+            if (!_current(version)) return null;
+            b.apply(result);
+            problem = FrameIssue.fromAdvice(b);
+          }
+        }
       }
       if (result == null) {
         return _liveFailure(

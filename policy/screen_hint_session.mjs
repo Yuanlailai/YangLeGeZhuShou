@@ -26,6 +26,32 @@ function transfer(tray,input) {
     return tray.length===7 ? 'revive' : 'move_out';
 }
 
+// Shaded neighbours can look like stripes on an ordinary top. If its
+// exact triple cleared, a single newly playable half-grid neighbour is
+// independent evidence of removal. A slide would leave a top near the
+// source, which the caller has already ruled out.
+function tripleReveal(old,now,pick,pitch) {
+    const plain=c=>!c.reserve && !c.marked && c.gold==null && !c.stack?.bolts?.length &&
+        c.face>=1 && c.face<=16;
+    if(old.length!==now.length || old.length<4 || !plain(pick))return false;
+    const remaining=new Set(now);
+    for(const c of old){
+        if(c===pick)continue;
+        const sameSite=now.filter(n=>!!n.reserve===!!c.reserve &&
+            Math.max(Math.abs(n.x-c.x),Math.abs(n.y-c.y))<.04*pitch);
+        if(sameSite.length!==1 || sameSite[0].face!==c.face ||
+           !remaining.delete(sameSite[0]))return false;
+    }
+    if(remaining.size!==1)return false;
+    const [revealed]=remaining;
+    if(!plain(revealed) || revealed.blind || revealed.face===pick.face ||
+       now.some(c=>c!==revealed && !c.reserve &&
+           Math.max(Math.abs(c.x-revealed.x),Math.abs(c.y-revealed.y))<.9*pitch))return false;
+    const dx=Math.abs(revealed.x-pick.x)/pitch,dy=Math.abs(revealed.y-pick.y)/pitch;
+    return Math.abs(Math.max(dx,dy)-.5)<.05 &&
+        (Math.min(dx,dy)<.05 || Math.abs(Math.min(dx,dy)-.5)<.05);
+}
+
 // A known stack axis allows some transverse measurement error, but
 // forward travel must dominate. An unknown axis keeps the narrower band.
 function oneStep(dx,dy,dir) {
@@ -386,7 +412,11 @@ export class HintSession {
             const next=now.find(n=>value.reserve ?
                 n.reserve && Math.round(n.x/pitch)===Math.round(value.x/pitch) :
                 !n.reserve && Math.max(Math.abs(n.x-value.x),Math.abs(n.y-value.y))<.35*pitch);
-            if(next ? next.face===value.face : depthOf(value)>1)continue;
+            if(next?.face===value.face)continue;
+            if(!next && depthOf(value)>1 && (this.matched || item || this.paid ||
+               tray.length!==input.tray.length+2 || input.pendingShuffle || input.returned ||
+               this.history?.pendingReveal!=null || Math.abs(input.pitch-pitch)>4 ||
+               !tripleReveal(old,now,value,pitch)))continue;
             const frame=this.project(input,value,item);
             if(frame)visible.push({...choice,frame});
         }
@@ -399,7 +429,9 @@ export class HintSession {
         const changing=[...motion.keys()].filter(c=>motion.get(c)!=='still');
         const moving=changing.filter(c=>motion.get(c)!=='drift');
         if(direct){
-            if(!moving.length)return steadyStacks(direct,input,drift);
+            // A missing striped source is itself marked as moving. Only a
+            // verified triple reveal above can admit it as a direct pick.
+            if(moving.every(c=>c===direct.card.value))return steadyStacks(direct,input,drift);
             // A second, genuinely moving stack contradicts a single pick.
             this.awaitingMove=true;
             return null;

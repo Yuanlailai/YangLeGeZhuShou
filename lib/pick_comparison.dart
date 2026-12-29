@@ -48,6 +48,9 @@ class _PickComparison {
   String get summary => switch (reason) {
         'repeat' => '有 ${candidates.length} 处同图案仍在原位，无法确定来源。黄框标出候选位置。',
         'transfer' => '暂存区或道具发生变化，无法核对取牌和移牌顺序。',
+        'tripleStack' => '底槽符合三消。红框处曾识别为叠牌，仍需核对下层牌和其他牌堆。',
+        'tripleMotion' => '底槽符合三消，仍需核对牌堆位移和取牌位置。',
+        'mapReveal' => '取牌与底槽相符，云地图预计露出的牌未识别到，无法确认该处为空。',
         'motion' => '牌堆移动或取牌位置仍有歧义，无法确认来源。',
         'color' => '变色牌尚未稳定，等待核对新露出的图案。',
         'tray' => '明牌位置和图案未变，底槽变化无法核实。',

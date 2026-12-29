@@ -529,6 +529,7 @@ class _Game {
       'cards': cards,
       'pitch': pitch,
       'items': available,
+      if (options['emptyReveal'] case [int x, int y]) 'emptyReveal': [x, y],
       // A newly occupied reserve can also be a move-out. Only offer a
       // missed multi-pick revival with independent, visible button evidence.
       if (old != null &&

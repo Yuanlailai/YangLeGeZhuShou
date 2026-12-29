@@ -12,7 +12,7 @@ import {rememberColumns,review,reviewLastMove} from './template_review.mjs';
 import {WorldPlan} from './screen_world.mjs';
 import {SnapshotCheckpoint} from './snapshot_checkpoint.mjs';
 import {RevealBook,plan,checkBatch,commitBatch,checkGap,visiblePicks} from './snapshot_sequence.mjs';
-import {repeatCandidates,singleBoardSource,followRepeat,comparePicks} from './pick_recovery.mjs';
+import {repeatCandidates,singleBoardSource,followRepeat,comparePicks,missingMapTop} from './pick_recovery.mjs';
 
 const settings=JSON.parse(host('module','supply_settings.json'));
 const preset=settings.general_v2;
@@ -541,8 +541,34 @@ class SnapshotHint extends PlayHint {
         return {frame,revealed:extra.size>0};
     }
 
+    // Rebuild only the two observed surfaces. Never mark the absent
+    // template slot as picked or save this as a learned map. Retain the
+    // checkpoint so replay can validate the switch and subsequent picks.
+    resumeFromScreen(input){
+        const site=missingMapTop(this,input);
+        if(!site || !site.every((v,i)=>v===input.emptyReveal[i]))return null;
+        const {cards,tray}=this.frame.view, s=this.session, h=this.history;
+        const start={cards:cards.filter(c=>!c.parents.length),tray,pitch:s.pitch,
+            rules:input.rules,items:input.items,colorFaces:[]};
+        const fresh=new PlayHint(start);
+        fresh.steps=this.steps;
+        fresh.session.cleared=s.cleared;
+        fresh.session.totals=s.totals.slice();
+        fresh.session.detected='ordinary';
+        fresh.session.replayingPick=true;
+        if(!fresh.advise(start))return null;
+        fresh.session.replayingPick=s.replayingPick;
+        fresh.history={file:h.file,sharedHash:h.sharedHash,anchor:h.anchor,
+            verify(){},update(){},missingReveals(){return []}};
+        const result=fresh.advise(input);
+        if(!result || result.steps!==this.steps+1 || result.usedItem)return null;
+        Object.assign(this,fresh);
+        return result;
+    }
+
     advise(input,won=false){
-        const result=super.advise(input,won);
+        const result=super.advise(input,won) ??
+            (input.emptyReveal && !won ? this.resumeFromScreen(input) : null);
         if(result){
             this.pendingRepeat=null;
             if(this.history?.pendingReveal!=null)
@@ -564,10 +590,12 @@ class SnapshotHint extends PlayHint {
             Math.max(Math.abs(c.x-n.x),Math.abs(c.y-n.y))<this.session.pitch*.1)).length;
         const previousCount=old?.cards.filter(c=>!c.parents.length).length;
         const awaitingColor=this.history?.pendingReveal!=null;
+        const site=missingMapTop(this,input);
         return {...this.verified,steps:this.steps,verifiedSteps:this.steps,outOfSync:true,
+            ...(site ? {checkReveal:site} : {}),
             index:null,item:null,usedItem:null,scores:input.cards.map(()=>null),scoreMode:null,
             previousCount,missing,awaitingColor,previousTrayCount:old?.tray.length,
-            comparison:old ? comparePicks(this,input,repeats) : null,
+            comparison:old ? comparePicks(this,input,repeats,site) : null,
             awaitingMove:this.awaitingMove,
             risk:this.awaitingMove ? '等待牌面稳定，自动核对取牌。' :
                 awaitingColor ? '变色牌还在变化，暂时无法确认上一步。' :

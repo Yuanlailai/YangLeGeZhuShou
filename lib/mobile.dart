@@ -1,6 +1,47 @@
+import 'dart:typed_data';
+
 import 'hint_focus.dart';
 import 'round.dart';
 import 'session.dart';
+
+// Coordinates in the policy are normalized around the tray. Check the
+// unchanged, unscaled RGBA frame held for this specific failed observation.
+// Both a shaded tile and the cream border of a missed face must fail.
+List<int>? emptyMapReveal(Board b, Uint8List pixels) {
+  if (!b.valid ||
+      b.offBoard ||
+      b.limited ||
+      b.unlinkedCount != 0 ||
+      b.playWidth <= 0 ||
+      b.pitch < 16 ||
+      pixels.length != b.width * b.height * 4 ||
+      b.advice['outOfSync'] != true) return null;
+  if (b.advice['checkReveal'] case [int x, int y]) {
+    final scale = b.playWidth / 900;
+    final cx = b.left + (x * scale).round();
+    final cy = b.trayY + ((y - 1315) * scale).round();
+    final radius = (b.pitch * .34).round();
+    if (cx - radius < b.left ||
+        cx + radius >= b.left + b.playWidth ||
+        cx - radius < 0 ||
+        cx + radius >= b.width ||
+        cy - radius < 0 ||
+        cy + radius >= b.trayY ||
+        cy + radius >= b.height) {
+      return null;
+    }
+    for (var j = cy - radius; j <= cy + radius; j++) {
+      for (var i = cx - radius; i <= cx + radius; i++) {
+        final k = (j * b.width + i) * 4;
+        if ((pixels[k] - 195).abs() > 16 ||
+            pixels[k + 1] < 239 ||
+            (pixels[k + 2] - 139).abs() > 16) return null;
+      }
+    }
+    return [x, y];
+  }
+  return null;
+}
 
 // Watch every playable tile, including unranked ones. A tap can reveal an
 // identical face in the same position, so always include the whole tray.

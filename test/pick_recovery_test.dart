@@ -1,7 +1,9 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:tile_snapshot/mobile.dart';
 import 'package:tile_snapshot/policy_runtime.dart';
 import 'package:tile_snapshot/session.dart';
 
@@ -27,6 +29,89 @@ void main() {
     card(495, 405, 3),
     ...anchors
   ];
+
+  test('P01 verifies empty grass before leaving a conflicting daily map', () {
+    final play = Play(engine);
+    const tray = [1, 1, 2, 3];
+    final opening = [
+      for (final (i, face) in tray.indexed) card(135 + 135 * i, 270, face),
+      card(450, 585, 4),
+      card(720, 585, 4),
+      ...anchors
+    ];
+    engine.cloudMaps = {
+      'date': '2026-12-29',
+      'daily': {
+        'mode': 'ordinary',
+        'colors': [],
+        'layout': [
+          for (final c in opening)
+            [c['x'] * 8 / 90, c['y'] * 8 / 90, false, []],
+          [
+            44,
+            48,
+            false,
+            [4]
+          ]
+        ]
+      },
+      'world': {'layout': []}
+    };
+    for (var i = 0; i <= 4; i++) {
+      final r =
+          play.analyze(frame(opening.sublist(i), tray.take(i).toList()), {});
+      expect(r['verifiedSteps'], i);
+      expect(r['cloudMap']['kind'], 'daily');
+    }
+    final checkpoint = engine.read(log);
+    final rest = opening.sublist(5);
+    final next = frame(rest, [...tray, 4]);
+    next.apply(play.analyze(next, {}));
+    expect(next.advice['outOfSync'], isTrue);
+    expect(next.advice['checkReveal'], [495, 540]);
+    expect(next.advice['comparison']['reason'], 'mapReveal');
+    final pixels = Uint8List(next.width * next.height * 4);
+    expect(emptyMapReveal(next, pixels), isNull);
+    for (int y = 505; y <= 575; y++) {
+      for (int x = 460; x <= 530; x++) {
+        final k = (y * next.width + x) * 4;
+        pixels.setAll(k, [195, 254, 139, 255]);
+      }
+    }
+    final proof = emptyMapReveal(next, pixels);
+    expect(proof, [495, 540]);
+    pixels[(540 * next.width + 495) * 4] = 245;
+    expect(emptyMapReveal(next, pixels), isNull);
+    expect(
+        play.analyze(next, {
+          'emptyReveal': [450, 585]
+        })['outOfSync'],
+        true);
+    final opts = {'emptyReveal': proof};
+    for (final bad in [
+      frame(rest, [...tray, 5]),
+      frame(rest.sublist(1), [...tray, 4]),
+      frame([card(730, 585, 4), ...anchors], [...tray, 4]),
+    ]) {
+      expect(play.analyze(bad, opts)['outOfSync'], true);
+    }
+    expect(engine.read(log), checkpoint);
+    final verified = play.analyze(next, opts);
+    expect(verified['verifiedSteps'], 5);
+    expect(verified['cloudMap'], isNull);
+    expect(verified['complete'], false);
+    expect(verified['outOfSync'], isNot(true));
+    expect(play.analyze(next, {})['verifiedSteps'], 5);
+    engine.close();
+    final resumed = Play(engine);
+    final result = resumed.analyze(next, {});
+    expect(result['restoredItems'], isNotNull);
+    expect(result['verifiedSteps'], 5);
+    expect(result['inventory'], verified['inventory']);
+    expect(
+        resumed.analyze(frame(anchors, [...tray, 4, 4]), {})['verifiedSteps'],
+        6);
+  });
 
   group('shuffle', () {
     // P01: eight of nine board tops change. The two reserve cards and

@@ -13,6 +13,35 @@ const stationary=(c,t,pitch)=>near(c,t,.035*pitch) && t.face===c.face &&
     !!t.blind===!!c.blind && c.stack?.remaining===t.stack?.remaining &&
     c.rim?.count===t.rim?.count;
 
+// A cloud layout can agree with the opening but predict a lower tile on
+// empty ground. Ask the capture layer to check that exact site. A failed
+// projection or a missing icon alone is never evidence of an empty site.
+export function missingMapTop(game,input){
+    const old=game.frame?.view, s=game.session;
+    if(!game.matched || game.history?.original?.cloud?.mode!=='ordinary' || !s.mappedOrdinary ||
+       !old?.tray.length || game.awaitingMove || game.simulating || game.paid ||
+       input.returned || input.confirmPick!=null || input.spent?.length ||
+       input.pendingShuffle || input.colorFaces?.length || input.reviveUncertain ||
+       input.tray.length!==old.tray.length+1 || input.tray.length>=7 ||
+       Math.abs(input.pitch-s.pitch)>2 || s.columns.size ||
+       !old.cards.concat(input.cards).every(c=>!c.reserve && ordinary(c)))return null;
+    const before=tops(old),after=tops(input),left=new Set(before);
+    if(after.length<4 || before.length!==after.length+1)return null;
+    for(const n of after){
+        const found=before.filter(c=>stationary(c,n,s.pitch));
+        if(found.length!==1 || !left.delete(found[0]))return null;
+    }
+    const [pick]=left;
+    if(pick.blind || !same(insert(old.tray,pick.face),input.tray))return null;
+    const {slots,taken}=game.round;
+    const revealed=slots.filter(([,,,parents],i)=>!taken.has(i) &&
+        parents.includes(pick.slot) && parents.every(j=>j===pick.slot || taken.has(j)));
+    if(revealed.length!==1 || revealed[0][2])return null;
+    const [x,y]=revealed[0];
+    if(after.some(c=>near(c,{x,y},.9*s.pitch)))return null;
+    return [Math.round(x),Math.round(y)];
+}
+
 // Identical tops after one pick are ambiguous even if a hint pointed
 // at one of them. Keep just one pending observation per verified frame.
 export function repeatCandidates(game,input){
@@ -86,14 +115,19 @@ export function followRepeat(game,input,waiting){
     return solution?.gap[0].card===site ? solution : null;
 }
 
-export function comparePicks(game,input,pending){
+export function comparePicks(game,input,pending,missingSite){
     const old=game.frame.view, pitch=game.session.pitch;
     const before=tops(old), after=tops(input);
     const changed=before.filter(c=>!after.some(n=>near(c,n,.1*pitch) && n.face===c.face));
     const revealed=after.filter(c=>!before.some(n=>near(c,n,.1*pitch) && n.face===c.face));
+    const triple=changed.length===1 && old.tray.length===input.tray.length+2 &&
+        same(insert(old.tray,changed[0].face),input.tray);
+    const striped=triple && (changed[0].stack?.remaining??changed[0].rim?.count)>1;
     const reserve=cards=>cards.filter(c=>c.reserve).sort((a,b)=>a.x-b.x).map(c=>c.face);
     const reason=game.history?.pendingReveal!=null ? 'color' :
         pending ? 'repeat' : input.spent?.length || !same(reserve(before),reserve(after)) ? 'transfer' :
+        missingSite ? 'mapReveal' :
+        triple && game.awaitingMove ? (striped ? 'tripleStack' : 'tripleMotion') :
         game.awaitingMove ? 'motion' : changed.length || revealed.length ? 'board' : 'tray';
     return {pitch,before:before.map(point),after:after.map(point),beforeTray:old.tray,afterTray:input.tray,
         lost:changed.map(point),revealed:revealed.map(point),

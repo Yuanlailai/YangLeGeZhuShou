@@ -16,13 +16,15 @@
 
 开启「多步推荐」后，自动点击只取当前金框对应的第一张，等牌面重新核对后再决定下一步。关闭自动点击后可按编号手动连点。
 
+普通模式下，若取走一张牌后底槽和其他明牌完全吻合，但云地图预计新露出的牌没有出现，安卓实时提示会检查对应位置。若稳定画面显示该处为纯色草地，助手会保留已确认步数和道具，改按实际画面继续本局。此时不再使用云地图的隐藏牌布局和多步推荐。
+
 ### 构建 ARM64 APK
 
 使用 Flutter 3.50.3、JDK 17、Android SDK 36、NDK 28.2.13676358 和 CMake 3.22.1。按原项目的方式把环境变量 `TILE_SIGNING_PROPERTIES` 指向仓库外的签名配置，填写 `storeFile`、`storePassword`、`keyAlias`、`keyPassword`。请保管好签名文件，升级需要同一签名。
 
 ```sh
 flutter pub get
-flutter build apk --release --target-platform android-arm64 --split-per-abi --build-name=1.0.15-root.1 --build-number=53
+flutter build apk --release --target-platform android-arm64 --split-per-abi --build-name=1.0.15-root.3 --build-number=55
 ```
 
 输出文件为 `build/app/outputs/flutter-apk/app-arm64-v8a-release.apk`。
