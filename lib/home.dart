@@ -23,6 +23,8 @@ class AssistantHome extends StatelessWidget {
     this.onResume,
     required this.limit,
     required this.onLimit,
+    this.multiStep = false,
+    this.onMultiStep,
     required this.onItem,
     required this.onReset,
     this.patternCount,
@@ -55,6 +57,8 @@ class AssistantHome extends StatelessWidget {
   final bool canFinish;
   final ValueChanged<String>? onItem;
   final ValueChanged<int> onLimit;
+  final bool multiStep;
+  final ValueChanged<bool>? onMultiStep;
   final int? patternCount;
   final VoidCallback? onReset, onPreview, onChangeSkin;
   final VoidCallback onUpdates;
@@ -403,7 +407,26 @@ class AssistantHome extends StatelessWidget {
           Divider(height: compact ? 16 : 20, color: line),
           _row('牌面评分',
               _options(const {1: '最优', 3: '前三', 110: '全部'}, limit, onLimit)),
-          const SizedBox(height: 6),
+          MergeSemantics(
+              child: InkWell(
+            onTap: onMultiStep == null ? null : () => onMultiStep!(!multiStep),
+            child: _row(
+                '多步推荐',
+                Row(children: [
+                  Expanded(
+                      child: DefaultTextStyle.merge(
+                          style: const TextStyle(
+                              fontSize: 12, height: 1.3, color: muted),
+                          child: const Wrap(children: [
+                            Text('最多连点 6 张，'),
+                            Text('会略微降低通关率'),
+                          ]))),
+                  Switch(
+                      value: multiStep,
+                      activeTrackColor: green,
+                      onChanged: onMultiStep),
+                ])),
+          )),
           _row(
               '可用道具',
               SizedBox(

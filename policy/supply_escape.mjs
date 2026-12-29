@@ -104,11 +104,16 @@ export function compareExits(v,mem,result,scores) {
     }
     const best=Math.max(...votes);
     if(valid<6 || best<Math.max(2,valid*margin)) return;
+    // Signed votes measure the difference from the original route.
+    const compared=Array(cards.length).fill(null);
+    compared[cards.indexOf(ref)]=0;
+    picks.forEach((index,j)=>{compared[index]=votes[j];});
+    result.exitScores=compared;
     result.action=cards[picks[votes.indexOf(best)]].id;
     result.changed=true;
 }
 
-export function escapePick(v,mem,stock,action,opt) {
+export function escapePick(v,mem,stock,action,opt,report=null) {
     if(!stock || typeof action!=='number' || v.tray.length<(opt.low??4) || v.tray.length>=6) return action;
     const stage=v.items.revive ? 4 : v.items.move_out ? 2 : v.items.shuffle ? 1 : 0;
     if(stage && !((opt.stages??(opt.before?1:0)) & stage)) return action;
@@ -134,5 +139,11 @@ export function escapePick(v,mem,stock,action,opt) {
         }
     }
     const best=Math.max(...scores);
-    return best>=(opt.votes??2)?root.cards[picks[scores.indexOf(best)]].id:action;
+    if(best<(opt.votes??2))return action;
+    if(report){
+        const compared=new Map(picks.map((index,j)=>[root.cards[index].id,scores[j]]));
+        compared.set(action,0);
+        report(v.cards.map(c=>compared.get(c.id)??null),'escape');
+    }
+    return root.cards[picks[scores.indexOf(best)]].id;
 }

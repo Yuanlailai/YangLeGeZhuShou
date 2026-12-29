@@ -53,6 +53,73 @@ export function exits(view,memory) {
     return routes;
 }
 
+// On a complete ordinary board, count up to two known clears starting
+// with this pick. A shared blocker only occupies one slot. Every member
+// of a route, including its blockers, must have an observed face.
+export function knownClears(view, memory, pick, goal) {
+    const {tray,cards}=view;
+    const start=cards.find(c=>c.id===pick);
+    if (!start?.ready || pick===view.lastUndo) return 0;
+    const held=new Uint8Array(18);
+    for (const f of tray) held[f]++;
+    const room=7-tray.length, limit=room+3*(goal-1);
+    const paths=new Map(), faces=new Map();
+    const groups=Array.from({length:18},()=>[]);
+    const {slots,shape,live}=memory;
+    for (const c of cards) {
+        if (!c.face) continue;
+        const path=new Set([c.id]);
+        if (!c.ready) {
+            const slot=slots.get(c.id);
+            if (!c.reserve && slot===undefined) continue;
+            const parents=c.reserve ? c.parents :
+                shape.parents[slot].filter(j=>live[j]).map(j=>shape.sequence[j][0]);
+            if (!parents.length || parents.some(id=>!paths.has(id))) continue;
+            for (const id of parents) for (const p of paths.get(id)) path.add(p);
+        }
+        if (path.size>limit) continue;
+        paths.set(c.id,path);
+        faces.set(c.id,c.face);
+        groups[c.face].push(path);
+    }
+
+    const first=[], routes=[];
+    const fits=(path,capacity)=>path.size<capacity || (path.size===capacity && path.has(pick));
+    function collect(face,index,need,path) {
+        if (!need) {
+            const route={face,path};
+            if (fits(path,room)) first.push(route);
+            routes.push(route);
+            return;
+        }
+        const group=groups[face];
+        for (let i=index;i<=group.length-need;i++) {
+            const next=new Set(path);
+            for (const id of group[i]) next.add(id);
+            if (fits(next,limit)) collect(face,i+1,need-1,next);
+        }
+    }
+    for (let f=1;f<groups.length;f++) collect(f,0,3-held[f],new Set());
+    if (!first.length) return 0;
+    if (goal===1) return 1;
+    for (const a of first) for (const b of routes) {
+        if (a===b) continue;
+        let size=a.path.size;
+        for (const id of b.path) if (!a.path.has(id)) size++;
+        if (!a.path.has(pick) && !b.path.has(pick)) size++;
+        if (size>limit) continue;
+        // Two groups of the same face require six distinct copies.
+        if (a.face===b.face) {
+            let count=held[a.face];
+            for (const id of a.path) if (faces.get(id)===a.face) count++;
+            for (const id of b.path) if (!a.path.has(id) && faces.get(id)===a.face) count++;
+            if (count<6) continue;
+        }
+        return 2;
+    }
+    return 1;
+}
+
 export function protect(view, memory, action, scores) {
     const {tray,items}=view;
     // Leave all ranking and item decisions to the original policy until

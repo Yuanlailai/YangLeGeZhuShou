@@ -19,6 +19,11 @@ struct Search {
         return paired && p.mode == Ordinary && p.active >= 21 && p.active <= PileOpening::stop &&
                (compareTiles(p) || maySpend(p));
     }
+    static bool lastMoveApplies(const Public& p) {
+        const auto& m = p.items;
+        return p.mode == Ordinary && m.move && !m.revive && !m.undo && !m.shuffle &&
+               p.active >= 21 && p.active <= PileOpening::stop && p.tray.n >= 3 && p.tray.n <= 6;
+    }
 
     struct Settings {
         static constexpr int depth = 20, width = 10, branch = 5, lookahead = 10;
@@ -137,12 +142,16 @@ struct Search {
         }
     }
 
-    int recommend(const Public& p, int suggested, Solver& fallback) {
+    int recommend(const Public& p, int suggested, Solver& fallback, bool lastMove = false,
+                  ReviewScores* report = nullptr) {
         agent.verticalAxis = symbols.verticalAxis = PileOpening::verticalAxis(*p.g);
-        if (!agent.options(p)) return fallback.decide(p, suggested);
-        urgent = maySpend(p) && !agent.certain;
+        if (!agent.options(p)) return fallback.decide(p, suggested, report);
+        // With only a transfer left, compare tiles even at three slots and
+        // below 96 cards. Solver::legalItem still requires four for MOVE.
+        urgent = (lastMove || maySpend(p)) && !agent.certain;
         const bool wideChoice = p.tray.n <= 3 || agent.size >= 3 || !agent.certain;
-        if (!urgent && !(compareTiles(p) && wideChoice)) return fallback.decide(p, suggested);
+        const bool compare = lastMove ? p.tray.n <= 5 : compareTiles(p);
+        if (!urgent && !(compare && wideChoice)) return fallback.decide(p, suggested, report);
         if (agent.size == 1 && agent.outcome(0) == suggested) return suggested;
         agent.extract(p, agent.here);
         int n = agent.candidates;
@@ -189,7 +198,7 @@ struct Search {
         if ((p.tray.n < 4 || agent.certain) && count > 2 && predicted == suggested &&
             moves[2].priority < -.006f)
             count = 2;
-        return assess(p, suggested);
+        return assess(p, suggested, report);
     }
     // Share work only within this recommendation, distinguishing
     // different follow-up strategies at an otherwise equal position.
@@ -354,7 +363,7 @@ struct Search {
     }
     // Use fixed work limits. Drop a rival only at a batch boundary
     // using the variance of paired differences, not raw game variance.
-    int assess(const Public& p, int suggested) {
+    int assess(const Public& p, int suggested, ReviewScores* report = nullptr) {
         Inventory law;
         if (!law.fit(p, true) || law.left < 1) return suggested;
         Stream rng{0x9e3779b97f4a7c15ull * 87991 + 0x3243f6a8885a308dull * u64(3 + p.tray.n + p.active)};
@@ -400,9 +409,11 @@ struct Search {
             if (h % 8) continue;
             int best = -1;
             float high = -1e9f;
-            float est[N]{};
+            float est[N];
             for (int i = 0; i < count; i++)
-                if (!done[i]) {
+                if (done[i]) {
+                    est[i] = std::numeric_limits<float>::quiet_NaN();
+                } else {
                     float v = total[i] + moves[i].bonus * (7 + priorScale * h);
                     est[i] = v;
                     if (v > high) {
@@ -410,7 +421,15 @@ struct Search {
                         high = v;
                     }
                 }
-            if (budget >= maxNodes || h >= maxDraws) return moves[best].a;
+            // Compare only moves from the deciding batch, all on the same
+            // draws. Include the last rival even if it is eliminated below.
+            auto finish = [&]() {
+                if (report)
+                    for (int i = 0; i < count; i++)
+                        report->set(moves[i].a, 100 * est[i] / h);
+                return moves[best].a;
+            };
+            if (budget >= maxNodes || h >= maxDraws) return finish();
             for (int i = 0; i < count; i++)
                 if (!done[i] && best != i) {
                     float diff = total[best] - total[i];
@@ -421,7 +440,7 @@ struct Search {
                         remaining--;
                     }
                 }
-            if (remaining == 1) return moves[best].a;
+            if (remaining == 1) return finish();
         }
     }
 };

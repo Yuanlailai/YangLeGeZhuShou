@@ -28,6 +28,151 @@ void main() {
     ...anchors
   ];
 
+  group('shuffle', () {
+    // P01: eight of nine board tops change. The two reserve cards and
+    // the five tray cards, including the pair, stay exactly where they were.
+    const tray = [1, 2, 3, 3, 4], reserve = [5, 6];
+    final before = [
+      card(720, 450, 7),
+      card(180, 675, 6),
+      card(720, 675, 8),
+      card(450, 720, 9),
+      card(720, 765, 9),
+      card(720, 855, 1),
+      card(450, 900, 2),
+      card(720, 945, 5),
+      card(405, 990, 7),
+    ];
+    final after = [
+      for (final (i, face) in [8, 7, 8, 7, 6, 7, 1, 1, 10].indexed)
+        {...before[i], 'face': face}
+    ];
+
+    for (final button in [1, 0, -1]) {
+      test('unchanged button $button, reserve and tray', () {
+        final play = Play(engine);
+        final first = frame(before, tray, reserve: reserve)
+          ..buttons[2] = button;
+        play.analyze(first, {});
+        final next = frame(after.reversed.toList(), tray, reserve: reserve)
+          ..buttons[2] = button;
+        final result = play.analyze(next, {});
+        expect(result['outOfSync'], isNot(true));
+        expect(result['usedItem'], 'shuffle');
+        expect(result['inventory']['shuffle'], false);
+        expect(result['verifiedSteps'], 0);
+        expect(result['recovered'], 0);
+        expect(play.analyze(next, {})['usedItem'], isNull);
+        expect(play.analyze(first, {})['outOfSync'], true);
+      });
+    }
+
+    test('missing sites, motion, reserve changes and small edits stay pending',
+        () {
+      final play = Play(engine);
+      final first = frame(before, tray, reserve: reserve)..buttons[2] = -1;
+      play.analyze(first, {});
+      final prior = play.previous;
+      for (final invalid in [
+        frame(after.sublist(1), tray, reserve: reserve),
+        frame([
+          {...after.first, 'x': 540},
+          ...after.skip(1)
+        ], tray, reserve: reserve),
+        frame(after, tray, reserve: [6, 5]),
+        frame(after, [1, 2, 3, 3, 5], reserve: reserve),
+        frame([...after.take(4), ...before.skip(4)], tray, reserve: reserve),
+      ]) {
+        invalid.buttons[2] = -1;
+        final r = play.analyze(invalid, {});
+        expect(r['outOfSync'], true);
+        expect(r['inventory']['shuffle'], true);
+        expect(play.previous, same(prior));
+      }
+      // Seven of nine board faces changed. The unchanged reserve must not
+      // dilute the evidence on the board itself.
+      final valid =
+          frame([...after.take(8), before.last], tray, reserve: reserve);
+      expect(play.analyze(valid, {})['usedItem'], 'shuffle');
+    });
+
+    test('a gray button can confirm a small swap after an unchanged frame', () {
+      final play = Play(engine);
+      play.analyze(frame(before, tray), {});
+      final dim = frame(before, tray)..buttons[2] = 0;
+      expect(play.analyze(dim, {})['inventory']['shuffle'], true);
+      final swap = frame([
+        {...before.first, 'face': 6},
+        {...before[1], 'face': 7},
+        ...before.skip(2)
+      ], tray)
+        ..buttons[2] = 0;
+      expect(play.analyze(swap, {})['usedItem'], 'shuffle');
+    });
+
+    test('early dimming, map, checkpoint and the next pick', () {
+      final play = Play(engine);
+      const picks = [5, 6, 4, 1, 2, 3, 3];
+      final opening = [
+        for (final (i, face) in picks.indexed) card(135 + 90 * i, 270, face),
+        ...before
+      ];
+      engine.cloudMaps = {
+        'date': '2026-12-28',
+        'daily': {'layout': []},
+        'world': {
+          'mode': 'ordinary',
+          'colors': [],
+          'layout': [
+            for (final c in opening)
+              [c['x'] * 8 / 90, c['y'] * 8 / 90, false, []],
+            for (final i in [8, 9])
+              [
+                opening[i]['x'] * 8 / 90,
+                opening[i]['y'] * 8 / 90,
+                false,
+                [i]
+              ]
+          ]
+        }
+      };
+      for (int i = 0; i <= 6; i++) {
+        final r =
+            play.analyze(frame(opening.sublist(i), picks.take(i).toList()), {});
+        expect(r['verifiedSteps'], i);
+        expect(r['cloudMap']['kind'], 'world');
+      }
+      for (int i = 6; i <= 7; i++) {
+        play.analyze(
+            frame(opening.sublist(i), picks.sublist(3, i),
+                reserve: picks.sublist(0, 3), move: 0),
+            {});
+      }
+      final old = frame(before, tray, reserve: reserve, move: 0);
+      final verified = play.analyze(old, {});
+      expect(verified['verifiedSteps'], 8);
+      old.buttons[2] = 0;
+      expect(play.analyze(old, {})['usedItem'], isNull);
+      final shuffled = frame(after, tray, reserve: reserve, move: 0)
+        ..buttons[2] = 0;
+      final result = play.analyze(shuffled, {});
+      expect(result['usedItem'], 'shuffle');
+      expect(result['verifiedSteps'], 8);
+      expect(result['inventory'], {...verified['inventory'], 'shuffle': false});
+      expect(result['cloudMap']['kind'], 'world');
+      engine.close();
+      final resumed = Play(engine);
+      final restored = resumed.analyze(shuffled, {});
+      expect(restored['verifiedSteps'], 8);
+      expect(restored['inventory'], result['inventory']);
+      expect(restored['usedItem'], isNull);
+      final next =
+          frame(after.sublist(1), [...tray, 8], reserve: reserve, move: 0)
+            ..buttons[2] = 0;
+      expect(resumed.analyze(next, {})['verifiedSteps'], 9);
+    });
+  });
+
   for (final missing in [0, 2]) {
     test('4 to 4 after a missed full tray, $missing empty sites', () {
       final play = Play(engine);
@@ -145,6 +290,55 @@ void main() {
     expect(engine.evaluate(next)['recovered'], 2);
     engine.close();
     expect(engine.evaluate(next)['steps'], 2);
+  });
+
+  test('a stationary two-tile mapped stack can look flat across a triple', () {
+    // Only one edge is visible. Both raw scans report an ordinary face, but
+    // projecting the first one onto the map makes the top a blind stack.
+    final milk = card(675, 540, 5);
+    final fixed = [...anchors, card(405, 540, 4)];
+    final opening = [
+      for (var i = 0; i < 3; i++) card(135 + i * 180, 270, 7),
+      card(675, 270, 8),
+      ...fixed,
+      milk
+    ];
+    engine.cloudMaps = {
+      'date': '2026-12-29',
+      'daily': {'layout': []},
+      'world': {
+        'mode': 'ordinary',
+        'colors': [],
+        'layout': [
+          for (final c in opening)
+            [c['x'] * 8 / 90, c['y'] * 8 / 90, identical(c, milk), []],
+          [
+            61,
+            48,
+            true,
+            [opening.length - 1]
+          ]
+        ]
+      }
+    };
+    expect(engine.evaluate(view(opening, []))['matched'], true);
+    expect(engine.evaluate(view(opening.sublist(1), [7]))['steps'], 1);
+    final saved = engine.read(log);
+    final after = view([...fixed, milk], [8]);
+    for (final bad in [
+      view([...fixed, card(686, 540, 5)], [8]),
+      view([...fixed, card(675, 540, 6)], [8]),
+      view([...fixed, milk], [7]),
+    ]) {
+      expect(engine.evaluate(bad)['outOfSync'], true);
+      expect(engine.read(log), saved);
+    }
+    final result = engine.evaluate(after);
+    expect(result['recovered'], 3);
+    expect(result['steps'], 4);
+    expect(result['matched'], true);
+    engine.close();
+    expect(engine.evaluate(after)['steps'], 4);
   });
 
   test('same-site changes can witness a triple but not a shuffle or a new deal',

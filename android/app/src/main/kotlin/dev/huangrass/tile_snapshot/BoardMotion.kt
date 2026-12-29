@@ -3,6 +3,63 @@ package dev.huangrass.tile_snapshot
 import kotlin.math.abs
 import java.nio.ByteBuffer
 
+// The projection includes our own labels. Look only at uncovered face
+// samples. A prefix can keep the other badges visible briefly, never
+// confirm a pick or replace a clean scan.
+internal class PickMotion(private val width: Int, height: Int, private val length: Int) {
+    companion object {
+        // Cover both badge sizes even on the frame when a number changes
+        // from small to large. Keep the sides of the icon available to scan.
+        fun badge(dx: Float, dy: Float, size: Float): Boolean {
+            val y = dy + .21f * size
+            return dx * dx + y * y <= .25f * .25f * size * size
+        }
+    }
+    private val step = maxOf(4, width / 100)
+    private val cols = (width + step - 1) / step
+    private val top = height / 20
+    private val sites = mutableListOf<Pair<Int, IntArray>>()
+
+    fun add(x: Int, y: Int, size: Int, number: Int, label: Boolean) {
+        // With a score below and a large number above, the narrow centre
+        // can leave only two grid samples. Include both sides of the icon
+        // but stay inside the innermost edge of the moving outline.
+        val d = (size * .35f).toInt()
+        val bottom = if (label) y + (size * .04f).toInt() else y + d
+        val points = mutableListOf<Int>()
+        for (row in maxOf(0, (y - d - top + step - 1) / step)..(bottom - top) / step) {
+            for (col in maxOf(0, (x - d + step - 1) / step)..minOf(cols - 1, (x + d) / step)) {
+                if (number > 0 && badge((col * step - x).toFloat(),
+                        (top + row * step - y).toFloat(), size.toFloat())) continue
+                points.add(row * cols + col)
+            }
+        }
+        sites.add(number to points.toIntArray())
+    }
+
+    fun prefix(old: IntArray, next: IntArray): Int {
+        if (old.size != next.size) return 0
+        var mask = 0
+        for ((number, points) in sites) {
+            var changed = 0
+            for (i in points) {
+                if (i !in old.indices) return 0
+                val p = next[i]
+                val q = old[i]
+                if (maxOf(abs((p and 255) - (q and 255)),
+                        abs((p ushr 8 and 255) - (q ushr 8 and 255)),
+                        abs((p ushr 16 and 255) - (q ushr 16 and 255))) <= 32) continue
+                if (++changed < 3) continue
+                if (number == 0) return 0
+                mask = mask or (1 shl (number - 1))
+                break
+            }
+        }
+        val count = Integer.bitCount(mask)
+        return if (count < length && mask == (1 shl count) - 1) count else 0
+    }
+}
+
 // The ordinary motion grid deliberately excludes walking animals above the
 // tray. A theme change can affect only the thin rim, and a small obstruction
 // in an empty slot may fall between grid points. Probe only those locations

@@ -1,10 +1,11 @@
 import {ordinaryPlans,profiles,twinPlans} from './review_profiles.mjs';
+import {knownClears} from './tray_routes.mjs';
 
 // Compare visible first picks on the same possible continuations.
 // A template carries geometry only. Never pass frame pixels, cloud IDs,
 // unobserved faces or the locations of covered lightning timers.
 const layouts=new WeakMap(), recent=new WeakMap(), pileTypes=new WeakMap();
-const plans=new WeakMap();
+const plans=new WeakMap(), lastMoveReviews=new WeakMap();
 // Layout and word offsets mirror native/mapped/engine.hpp. The state holds
 // up to six reserve entries after the board, regardless of its size.
 const maxSlots=320, header=64, present=256, rotating=512, selectable=1024;
@@ -155,7 +156,30 @@ export function rememberColumns(session){
         session.reserveOrder=[...session.columns.keys()].sort((a,b)=>a-b);
 }
 
-export function review(session,v,pick){
+// Keep the layout plan's answer as the reference, including its choice
+// to transfer. The extra comparison must never discard a known clear.
+export function reviewLastMove(session,v,pick,report){
+    const n=v.tray.length, items=v.items;
+    if(!session.mappedOrdinary || !items.move_out || items.revive || items.undo || items.shuffle ||
+       pick==null || n<3 || n>6 || v.active<21 || v.active>165 ||
+       typeof globalThis.templatePick!=='function' || session.replayingPick || session.legacyBatch)
+        return pick;
+    const card=v.cards.find(c=>c.id===pick);
+    if(card && v.tray.filter(f=>f===card.face).length===2)return pick;
+    const memory=session.base.memory, goal=n===6?1:2;
+    const clears=knownClears(v,memory,pick,goal);
+    if(clears===goal)return pick;
+    const last={};
+    const next=review(session,v,pick,true,last);
+    if(next!==pick && clears && !knownClears(v,memory,next,1))return pick;
+    if(report && (last.scores || next!==pick)){
+        report.scores=last.scores;
+        report.relative=last.relative;
+    }
+    return next;
+}
+
+export function review(session,v,pick,lastMove=false,report=null){
     const solver=globalThis.templatePick;
     if(typeof solver!=='function'||session.replayingPick||session.legacyBatch||
        pick==null||pick==='revive'||v.tray.length>=7)return pick;
@@ -172,7 +196,7 @@ export function review(session,v,pick){
     // after both transfers. Do not run a second solver to find this out.
     const pressure=plan==='pressure'||(!v.items.revive && (plan==='late'||
         (plan==='rescue' && (typeof pick!=='number'||!v.items.move_out))));
-    const interlocked=plan==='twin'||(plan==='opening' && active>165)||
+    const interlocked=lastMove||plan==='twin'||(plan==='opening' && active>165)||
         (pressure && needsReview(v,active));
     // The native review checks the remaining items and actual tray routes.
     // Keep the ordinary late-shuffle rule independent of this layout.
@@ -183,7 +207,7 @@ export function review(session,v,pick){
     const m=session.base.memory,state=new Int32Array(header+maxSlots+6);
     state[0]=session.mappedColor?1:paid||lightning?2:0;
     state[57]=v.collected??0;
-    state[59]=interlocked?1:0;
+    state[59]=lastMove?2:interlocked?1:0;
     state[1]=active;
     state[3]=Number(!!paid);
     for(let k=0;k<items.length;k++)if(v.items[items[k]])state[4]|=1<<k;
@@ -253,18 +277,34 @@ export function review(session,v,pick){
     state[8]=idOf(v.lastUndo);
 
     // A pressure decision changes only this request, never the layout.
-    const layout=geometry(slots,session.pitch,fitted),last=recent.get(session);
+    const cache=lastMove?lastMoveReviews:recent;
+    const layout=geometry(slots,session.pitch,fitted),last=cache.get(session);
     const same=last?.layout===layout&&state.every((value,i)=>value===last.state[i]);
-    const choice=same?last.choice:solver(layout.buffer,state.buffer);
-    if(!same)recent.set(session,{layout,state,choice});
+    // Cache by template slot. A later scan of the same state may enumerate
+    // visible cards in a different order, or omit a buried observation.
+    const values=same?last.values:new Float32Array(maxSlots+6).fill(NaN);
+    // Older QuickJS hosts accept exactly two arguments. Their recommendation
+    // remains authoritative even when they cannot supply review scores.
+    const choice=same?last.choice:solver.length===2?solver(layout.buffer,state.buffer):
+        solver(layout.buffer,state.buffer,values.buffer);
+    if(!same)cache.set(session,{layout,state,choice,values});
     if(compareItems&&choice<itemBase){
         const item=items[itemBase-choice];
         if(item==='undo'&&(v.undo==null||state[7]<0))return pick;
         return item&&v.items[item]?item:pick;
     }
-    if(choice===state[6]||!targets.has(choice))return pick;
+    if(!targets.has(choice))return pick;
     const c=targets.get(choice);
     if(c.id===v.lastUndo)return pick;
     if(v.tray.length===6&&!v.items.revive&&v.tray.filter(f=>f===c.face).length!==2)return pick;
-    return c.id;
+    if(report && Number.isFinite(values[choice])){
+        // The ordinary comparator reports net gains against a zero-valued
+        // reference. Opening and interlocked searches have their own scales.
+        report.relative=!interlocked && values[state[6]]===0;
+        report.scores=v.cards.map(card=>{
+            const value=values[idOf(card.id)];
+            return card.ready && card.id!==v.lastUndo && Number.isFinite(value)?value:null;
+        });
+    }else if(report && choice!==state[6])delete report.scores;
+    return choice===state[6]?pick:c.id;
 }

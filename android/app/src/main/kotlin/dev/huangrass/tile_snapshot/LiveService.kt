@@ -681,6 +681,12 @@ class LiveService : Service() {
             } == true
         }
         if (!changed) return false
+        val current = layer
+        // A numbered prefix can stay visible for manual play. In automatic
+        // mode retire the old target immediately and verify the next step.
+        if (!RootAccess.enabled && old != null && current != null && current.keepNumbers(old, next) {
+                if (layer === current) refreshOpening()
+            }) return false
         signature = next
         return true
     }

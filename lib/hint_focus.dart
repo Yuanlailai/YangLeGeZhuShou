@@ -11,6 +11,11 @@ class HintFocus {
   final double x, y, width, height, unit;
   final bool tool;
 
+  static HintFocus? onTile(Tile? t) => t == null || t.size <= 0
+      ? null
+      : HintFocus(t.x.toDouble(), t.y.toDouble(), t.size * .96, t.size * .96,
+          t.size.toDouble());
+
   static HintFocus? from(Board board) {
     final advice = board.advice;
     if (!board.valid ||
@@ -19,12 +24,7 @@ class HintFocus {
       return null;
     }
     final item = advice['item'];
-    if (item == null) {
-      final t = board.best;
-      if (t == null || t.size <= 0) return null;
-      return HintFocus(t.x.toDouble(), t.y.toDouble(), t.size * .96,
-          t.size * .96, t.size.toDouble());
-    }
+    if (item == null) return onTile(board.best);
     final k = toolKeys.indexOf(item);
     if (k < 0 ||
         k >= board.buttons.length ||

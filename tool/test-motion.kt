@@ -76,4 +76,58 @@ fun main() {
     val noise = MotionCheck(true, board)
     for (col in listOf(50, 85)) for (i in -2..2)
         check(!noise.changed(50 * 100 + col + i, pale, grass) { false })
+
+    // The last site is an unnumbered tile. A partial run can leave the
+    // remaining badges on screen only if no other tile has changed.
+    val sequence = PickMotion(900, 2000, 6).apply {
+        for (n in 1..7) add(n * 100, 550, 90, n % 7, label = n <= 3)
+    }
+    val original = IntArray(100 * 223)
+    fun prefix(vararg moved: Int): Int {
+        val sample = original.clone()
+        for (row in 45..55) for (col in 0..99) {
+            val n = (col * 9 + 50) / 100
+            val x = col * 9 - n * 100
+            val y = row * 9 - 450
+            if (n in moved || n in 1..6 && x*x + (y+22)*(y+22) < 20*20 ||
+                n in 1..3 && y >= 8) sample[row*100+col] = white
+        }
+        return sequence.prefix(original, sample)
+    }
+    check(prefix() == 0)
+    check(prefix(1) == 1)
+    check(prefix(1, 2, 3, 4, 5) == 5)
+    check(prefix(1, 2, 3, 4, 5, 6) == 0)
+    check(prefix(2) == 0 && prefix(1, 3) == 0 && prefix(1, 7) == 0)
+    check(sequence.prefix(original, IntArray(1)) == 0)
+
+    // Promotion changes both the badge area and the ring. Sample typical
+    // phone sizes and offsets with the "all scores" labels covering the base.
+    for (w in listOf(720, 900, 1080, 1440)) {
+        val step = w/100
+        val cols = (w + step - 1) / step
+        val d = w/10
+        for (shift in 0 until step) {
+            val run = PickMotion(w, w*2, 6)
+            val y = w/2 + shift
+            for (n in 1..7) run.add(d*n + shift, y, d, n % 7, true)
+            val clean = IntArray(cols*cols)
+            for (taken in 0..6) {
+                val image = clean.clone()
+                for (row in 0 until cols) for (col in 0 until cols) {
+                    val n = (col*step - shift + d/2) / d
+                    if (n !in 1..7) continue
+                    val dx = (col*step - d*n - shift).toFloat()/d
+                    val dy = (w/10 + row*step - y).toFloat()/d
+                    val large = n in taken+1..taken+2
+                    val cy = dy + if (large) .205f else .245f
+                    val radius = if (large) .223f else .177f
+                    if (n <= taken || n <= 6 && dx*dx + cy*cy <= radius*radius ||
+                        large && maxOf(kotlin.math.abs(dx),kotlin.math.abs(dy)) >= .41f ||
+                        taken == 0 && dy >= .085f) image[row*cols+col] = white
+                }
+                check(run.prefix(clean,image) == taken % 6) { "width $w offset $shift taken $taken" }
+            }
+        }
+    }
 }

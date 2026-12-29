@@ -51,7 +51,7 @@ export function rewardEstimate(v,memory) {
 // Short public search to reach the tenth gold before spending another item.
 // Use only the observed faces, visible timers and known overlap graph. A
 // hidden blocker makes a route unavailable until it can actually be seen.
-export function routeToBonus(v,memory,plan) {
+export function routeToBonus(v,memory,plan,report=null) {
     const need=10-v.collected, cards=v.cards, n=cards.length;
     if(need<1 || need>(plan.need??2) || v.tray.length>=7 || n>96) return null;
     const gold=cards.map(c=>!c.reserve && (c.gold>0 ||
@@ -85,6 +85,7 @@ export function routeToBonus(v,memory,plan) {
     for(const f of v.tray) held[f]++;
     let states=[{mask:0n,held,load:v.tray.length,ticks:cards.map(c=>c.gold||0),count:0,value:0,first:null}];
     let chosen=null, best=-Infinity;
+    const byFirst=report ? Array(n).fill(null) : null;
     const limit=plan.steps??6, width=plan.width??18;
     for(let step=0;step<limit && states.length;step++) {
         const next=new Map();
@@ -112,6 +113,10 @@ export function routeToBonus(v,memory,plan) {
                     const missing=3-hand[face];
                     score+=(plan.unique??3)+match*missing*quality.faceValue(face,taken,weight);
                 }
+                if(byFirst) {
+                    const index=byToken.get(first);
+                    if(byFirst[index]===null || score>byFirst[index])byFirst[index]=score;
+                }
                 if(score>best) {chosen=first;best=score;}
                 continue;
             }
@@ -134,8 +139,9 @@ export function routeToBonus(v,memory,plan) {
                 next.set(key,{mask,held:hand,load,ticks,count,value,score,first});
         }
         states=[...next.values()].sort((a,b)=>b.score-a.score).slice(0,width);
-        if(chosen!==null && plan.fast) return chosen;
+        if(chosen!==null && plan.fast) break;
     }
+    if(chosen!==null)report?.(byFirst,'bonus');
     return chosen;
 }
 

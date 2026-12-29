@@ -1,4 +1,4 @@
-// Compile with TapPolicy.kt and run on the JVM.
+// Compile with TapPolicy.kt and BoardMotion.kt and run on the JVM.
 package dev.huangrass.tile_snapshot
 
 fun main() {
@@ -37,5 +37,21 @@ fun main() {
     for (x in 430..470) frame.putInt(690 * stride + x * 4, 0)
     target.observe(frame, stride, 1710)
     check(!target.confirmed(1710))
+    val group = listOf(listOf(450, 700, 80, "", "first"), listOf(600, 700, 80, "", "score"))
+    val numbered = requireNotNull(pick(mapOf("marks" to group, "stepCount" to 2)))
+    check(numbered == first.copy(numbered = true))
+    check(!gate.allows(numbered))
+    check(pick(mapOf("marks" to group, "stepCount" to 3)) == null)
+    val withBadge = TapPolicy.Target(numbered, frame, stride)
+    for (dx in -40..40) for (dy in -40..40) {
+        if (PickMotion.badge(dx.toFloat(), dy.toFloat(), 80f) || dy > 4)
+            frame.putInt((700 + dy) * stride + (450 + dx) * 4, 0x00ffffff)
+    }
+    withBadge.observe(frame, stride, 1800)
+    check(withBadge.confirmed(1800))
+    for (x in 420..428) for (y in 676..700)
+        frame.putInt(y * stride + x * 4, 0x00aaaaaa)
+    withBadge.observe(frame, stride, 1810)
+    check(!withBadge.confirmed(1810))
     println("Tap policy tests passed")
 }

@@ -42,8 +42,8 @@ function position(view, memory) {
     // for every unseen tile, the remaining bag is known even without quotas.
     const bag = seen.map(n => (3 - n % 3) % 3);
     const spare = unknown - bag.reduce((a, b) => a + b, 0);
-    if (spare < 0 || !unknown) return null;
-    return {nodes, roots, held, face, blocked, children, bag, spare, unknown};
+    if (spare < 0) return null;
+    return {nodes, roots, held, face, blocked, children, bag, spare, unknown, shown, indices};
 }
 
 // A rotating slot draws from a different pool until picked. Split the
@@ -62,6 +62,84 @@ function colorPools(p, colors) {
     const unknown = p.unknown - slots.size;
     const spare = unknown - bag.reduce((a,b) => a+b,0);
     return spare < 0 ? null : {slots, rotating, bag, unknown, spare};
+}
+
+// Check the final recommendation independently of search scores, samples and
+// time limits. Even a perfect deal must allow a clear in the remaining clicks.
+export function verifyProbe(view, memory, result, scores, colors = null) {
+    const {tray, cards, lastUndo} = view;
+    if (!result.checked || result.routes || !result.risk || typeof result.action !== 'number' ||
+        (tray.length !== 4 && tray.length !== 5) || memory.partial || memory.paid) return;
+    const p = position(view, memory);
+    if (!p) return;
+    const {nodes, roots, held, face, blocked, children, shown, indices} = p;
+    const pools = colorPools(p, colors);
+    const {bag, spare} = pools ?? p;
+    // Only one target symbol is needed. Give it every unallocated triple,
+    // but never use a single remaining copy twice, or swap the two pools.
+    const ordinary = bag.map(n => n + spare);
+    const stock = nodes.map((_, i) => face[i] ? null :
+        pools?.slots.has(i) ? pools.rotating : ordinary);
+    function fits(i, f, previous = -1) {
+        if (face[i]) return face[i] === f;
+        return stock[i][f] > Number(stock[i] === stock[previous]);
+    }
+    // Only a newly uncovered board tile can start a fresh timer. Reserve
+    // copies and expired lightning still count towards ordinary triples.
+    function deadline(i) {
+        const c = shown.get(nodes[i].id);
+        return c?.reserve ? 0 : c?.ready ? (c.gold ?? 0) : Infinity;
+    }
+    function possible(i) {
+        if (i === undefined || blocked[i]) return false;
+        const a = nodes[i].id;
+        const next = roots.filter(j => j !== i);
+        for (const j of children[i]) if (blocked[j] === 1) next.push(j);
+        // After the first pick, at most two clicks remain. They can be two
+        // independent tops, or the second click can unlock the final tile.
+        function finish(f, need, bonus = false) {
+            if (need <= 0) return true;
+            if (need > 6 - tray.length) return false;
+            let first;
+            for (const j of next) {
+                if (fits(j, f) && (!bonus || deadline(j) > 1)) {
+                    if (need === 1) return true;
+                    if (first !== undefined && fits(j, f, first) &&
+                        (!bonus || deadline(j) > 2 || deadline(first) > 2)) return true;
+                    first = j;
+                } else if (need === 2) continue;
+                if (tray.length === 5) continue;
+                for (const k of children[j]) {
+                    if (nodes[k].parents.every(id => id === a || id === nodes[j].id) &&
+                        fits(k, f, j) && (!bonus || deadline(k) > 2)) return true;
+                }
+            }
+            return false;
+        }
+        for (let f = 1; f < held.length; f++) {
+            if (finish(f, 3 - held[f] - Number(face[i] === f))) return true;
+        }
+        // The tenth live lightning can also empty the tray.
+        return view.collected >= 7 && view.collected < 10 &&
+            finish(17, 10 - view.collected - Number(face[i] === 17 && deadline(i) > 0), true);
+    }
+    if (result.action !== lastUndo && possible(indices.get(result.action))) return;
+    let pick = null, best = -Infinity;
+    for (const [i, c] of cards.entries()) {
+        if (!c.ready || c.id === lastUndo || c.id === result.action) continue;
+        const score = scores[i] ?? -Infinity;
+        if ((pick === null || score > best) && possible(indices.get(c.id))) {
+            pick = c.id;
+            best = score;
+        }
+    }
+    result.action = pick;
+    result.changed = pick !== null;
+    if (pick === null) {
+        const reason = lastUndo != null && possible(indices.get(lastUndo)) ?
+            '除刚撤回的牌外，未找到能及时三消的走法。' : '按当前牌位，揭开暗牌也来不及三消。';
+        result.risk = '底槽 ' + tray.length + '/7，' + reason;
+    }
 }
 
 // Five occupied slots and no known route. A probe can only help if it
@@ -104,6 +182,7 @@ function search(p, view, preferred, result) {
     const full = active <= 24 && p.unknown <= 8;
     let budget = full ? 2400 : 600;
     const ready = roots.slice(), memo = new Map();
+    const evaluated = new Map();
     const limit = Symbol();
     let answer = preferred, remaining = p.unknown;
     const bits = nodes.map((_, i) => 1n << BigInt(i));
@@ -167,6 +246,7 @@ function search(p, view, preferred, result) {
                 for (const j of children[i]) if (!--blocked[j]) ready.push(j);
                 held[f] = (old + 1) % 3;
                 const value = visit(load + (old === 2 ? -2 : 1), need - Number(old === 2), key | bits[i]);
+                if (root) evaluated.set(id, value * 100);
                 held[f] = old;
                 for (const j of children[i]) blocked[j]++;
                 ready[n - 1] = ready[k];
@@ -184,6 +264,8 @@ function search(p, view, preferred, result) {
     }
     try {
         visit(tray.length, full ? active / 3 : 2, 0n, true);
+        if (answer !== preferred)
+            result.exitScores = view.cards.map(c => evaluated.get(c.id) ?? null);
         return answer;
     } catch (e) {
         if (e !== limit) throw e;
@@ -260,7 +342,7 @@ export function forecastExit(view, memory, result, colors = null) {
         memory.partial || memory.paid ||
         tray.includes(17) || view.cards.some(c => c.face === 17)) return;
     const p = position(view, memory);
-    if (!p) return;
+    if (!p?.unknown) return;
     let next = result.action;
     if (next == null && tray.length === 5) next = lastChance(p, lastUndo, colors);
     // A clear reshuffles the remaining colors. A static multi-clear

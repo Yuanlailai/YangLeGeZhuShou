@@ -45,6 +45,8 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     // pruning or merging, without assigning the winning score to every tile
     // along a path. null means there was no admissible first move.
     const byFirst=opt.firstScores;
+    const route=opt.route;
+    if(route)route.length=0;
     if(byFirst) byFirst.fill(null);
     const wide=n>96;
     if(wide && !opt.wideBeam) return -1;
@@ -89,8 +91,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 load:0,parked:false,first:-1,reward:0,score:0,list:new Index(n),length:0,rest:0n,
                 t1:0,t2:0,t3:0,t4:0,collected:0};
     }
-    let beam=Array.from({length:width},make), out=Array.from({length:width},make);
-    const root=beam[0];
+    const root=make();
     if(clock) root.collected=v.collected;
     for(const k of v.tray) {
         const bit=1<<k;
@@ -121,6 +122,42 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     const gains=Array.from(depths,d=>d-(opt.cost??1.15));
     let size=1,best=-Infinity,chosen=-1,discount=1;
     const stop=opt.discount??.9;
+    // Only the ordinary visible search has a native equivalent. Keep the
+    // JS path for older hosts, wide masks, timers and other scoring rules.
+    if(opt.nativeBeam && typeof globalThis.visibleBeam==='function' && !wide && leaf &&
+       !clock && !links && !odds && !opt.reserve && !diversity && !exposure && !progress &&
+       !spare && !safety && !fallback && !pairCredit && !scarce && !secure && !waiting &&
+       !grouped && !complete && !partial) {
+        // Layout shared with native/mapped/visible_beam.hpp. Zero faces
+        // have no known route. The result reuses the front of this buffer.
+        const data=new Float64Array(14+6*n);
+        data.set([width,horizon,cap,transfer||0,root.one,root.two,root.load,weight,
+            penalty,cost,isolation,variety,supply,stop]);
+        for(let i=0,j=14;i<n;i++,j+=6) {
+            if(!paths[i]) continue;
+            data[j]=f[i];
+            data[j+1]=(cards[i].ready?1:0)|(leaf[i]?2:0)|(cards[i].id===v.lastUndo?4:0);
+            data[j+2]=gains[i];
+            data[j+3]=m0[i]>>>0;
+            data[j+4]=m1[i]>>>0;
+            data[j+5]=m2[i]>>>0;
+        }
+        const pick=globalThis.visibleBeam(data.buffer);
+        if(pick>=-1 && pick<n) {
+            if(byFirst) for(let i=0;i<n;i++) if(data[2+i]!==-Infinity) byFirst[i]=data[2+i];
+            if(opt.report) opt.report(data[0]);
+            if(!opt.extra && data[0]<=data[1])return -1;
+            if(route && pick>=0 && Number.isNaN(data[2+n])){
+                for(let i=0;i<6 && data[3+n+i];i++)route.push(data[3+n+i]-1);
+            }
+            return pick;
+        }
+    }
+    let beam=Array.from({length:width},(_,i)=>i?make():root), out=Array.from({length:width},make);
+    // Copy only the winning prefix and surviving beam entries. The input
+    // and output pools swap places, so parent references cannot be saved.
+    const prefix=(s,i,step)=>step>=6?s.prefix:step?s.prefix.concat(i):[i];
+    let winner;
     for(let step=0;step<horizon;step++) {
         let count=0;
         for(let t=0;t<size;t++) {
@@ -234,7 +271,10 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                     continue;
                 }
                 if(byFirst && (byFirst[first]==null || score>byFirst[first])) byFirst[first]=score;
-                if(score>best) {best=score; chosen=first;}
+                if(score>best) {
+                    best=score; chosen=first;
+                    if(route)winner=prefix(s,i,step);
+                }
                 if(step===horizon-1 || (count===width && out[count-1].score>=score)) continue;
                 let pos=0;
                 // Different orders through the same set of picks may leave
@@ -266,6 +306,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
                 else {x.stock.set(s.stock);x.stock[k]=available;}
                 x.parked=s.parked||park;
                 x.load=load;x.score=score;x.reward=reward;x.first=first;
+                if(route)x.prefix=prefix(s,i,step);
                 x.list.set(s.list); x.list[j]=s.list[s.length-1]; x.length=s.length-1;
                 for(let r=0;r<opened;r++) x.list[x.length++]=added[r];
             }
@@ -278,5 +319,7 @@ export function beamSearch(v, paths, depths, opt, links=null, odds=null) {
     let debt=root.load-2*pop(root.two&root.singles);
     if(debt<cap-1) debt-=pop(root.one&root.pairs);
     if(opt.report) opt.report(best);
-    return opt.extra || best> -penalty*debt*debt-cost*root.load ? chosen:-1;
+    if(!opt.extra && best<= -penalty*debt*debt-cost*root.load)return -1;
+    if(route && winner)route.push(...winner);
+    return chosen;
 }

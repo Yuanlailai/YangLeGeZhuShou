@@ -227,7 +227,7 @@ struct Cursor {
 
     int load, first;
     bool parked;
-    float sum, score;
+    float sum;
 };
 struct PlanTag {
     int len, cost, load, secure, hold, unsupported, solo, duo, top, park;
@@ -283,6 +283,15 @@ struct Beam {
         const int width = std::min(opt.width, MAXBEAM), horizon = opt.steps;
         const int cap = opt.transfer ? 10 : 7;
         pick.reset(details);
+        // A free leaf cannot uncover another tile. Only visit it when a
+        // pair can clear or a held single has two playable copies.
+        Bits advancing{}, faces[K]{};
+        for (int i = 0; i < g.n; ++i) {
+            faces[g.t[i].f].add(i);
+            if (!g.t[i].leaf) advancing.add(i);
+        }
+        // Keep the next layer's scores contiguous for minimum scans.
+        float scores[MAXBEAM];
         auto beam = a, out = b;
         auto& root = beam[0];
         root = {};
@@ -310,25 +319,31 @@ struct Beam {
                 const auto& s = beam[j];
                 u32 leaves = 0, stored = 0;
                 Bits visit = s.tops;
+                const bool mustClear = s.load >= cap - 1 || (!step && s.load == 6 && !p.items.revive);
                 if (step == 0 && opt.forced >= 0) {
+                    if (mustClear && !(s.two & g.t[opt.forced].bit)) continue;
                     visit = {};
                     visit.add(opt.forced);
+                } else {
+                    u32 useful = s.two & s.solo;
+                    if (!mustClear) useful |= s.one & s.duo;
+                    Bits allowed = mustClear ? Bits{} : advancing;
+                    for (; useful; useful &= useful - 1) allowed = allowed | faces[firstBit(useful)];
+                    visit.x &= allowed.x;
+                    visit.y &= allowed.y;
                 }
                 visit.each([&](int i) {
                     const auto& t = g.t[i];
                     int f = t.f;
                     u32 bit = t.bit;
-                    if (!step && (t.site == p.lastUndo || (opt.forced != -1 && opt.forced != i))) return;
+                    if (!step && t.site == p.lastUndo) return;
                     const bool clear = bool(s.two & bit);
                     if (t.leaf && (step > 0 || opt.forced == -1)) {
-                        if (!clear && (!(s.one & bit) || !(s.duo & bit) || s.load >= cap - 1)) return;
                         auto& mask = t.stored ? stored : leaves;
                         if (mask & bit) return;
                         mask |= bit;
                     }
                     const int after = s.load + (clear ? -2 : 1);
-                    if (after >= cap) return;
-                    if (!step && s.load == 6 && !p.items.revive && !clear) return;
                     const bool park = opt.transfer && after >= 7;
                     const int first = step ? s.first : i;
                     const u32 one = (s.one & ~bit) | (bit & ~(s.one | s.two)),
@@ -450,7 +465,7 @@ struct Beam {
                     int pos = key[k] - stamp;
                     if (pos >= 0 && out[pos].key == hash && out[pos].got == got &&
                         out[pos].parked == (park || s.parked)) {
-                        if (out[pos].score >= value) return;
+                        if (scores[pos] >= value) return;
                     } else {
                         pos = num < width ? num++ : low;
                         key[k] = stamp + pos;
@@ -465,7 +480,7 @@ struct Beam {
                     h.sum = reward;
                     h.load = after;
                     h.first = first;
-                    h.score = value;
+                    scores[pos] = value;
                     h.key = hash;
                     h.parked = park || s.parked;
                     if (opened)
@@ -476,12 +491,11 @@ struct Beam {
                     }
                     if (num == width && (low < 0 || pos == low)) {
                         low = 0;
-                        worst = out[0].score;
-                        for (int i = 1; i < num; i++)
-                            if (out[i].score < worst) {
-                                low = i;
-                                worst = out[i].score;
-                            }
+                        worst = scores[0];
+                        for (int i = 1; i < num; ++i) {
+                            low = scores[i] < worst ? i : low;
+                            worst = std::min(worst, scores[i]);
+                        }
                     }
                 });
             }
@@ -495,7 +509,8 @@ struct Beam {
         if (opt.forced < 0 && pick.score <= opt.debt * begin * begin - .24f * p.tray.n) pick.chosen = -1;
     }
 };
-inline int fallback(const Desk& d, const Public& p, const Options& opt, Beam& beam, Pick& pick) {
+inline int fallback(const Desk& d, const Public& p, const Options& opt, Beam& beam, Pick& pick,
+                    ReviewScores* report = nullptr) {
     const int load = p.tray.n;
     const auto m = p.items;
 
@@ -517,7 +532,15 @@ inline int fallback(const Desk& d, const Public& p, const Options& opt, Beam& be
         }
         return load < 6 || m.revive;
     };
-    if (choice >= 0 && legal(choice)) return d.t[choice].site;
+    auto beamChoice = [&]() {
+        if (report) {
+            report->clear();
+            for (int j = 0; j < d.r; j++)
+                if (pick.best[j] > -1e20f && legal(j)) report->set(d.t[j].site, pick.best[j]);
+        }
+        return d.t[pick.chosen].site;
+    };
+    if (choice >= 0 && legal(choice)) return beamChoice();
     int first = -1;
     float score = -1e15f;
     for (int j = 0; j < d.r; j++) {
@@ -526,6 +549,7 @@ inline int fallback(const Desk& d, const Public& p, const Options& opt, Beam& be
         auto value = a.gain + 1.5f * h + .6f * (d.free[f] - 1);
         if (a.site == p.lastUndo) value -= 35;
         if (3 - h <= 7 - load && h + d.free[f] >= 3) value += 120;
+        if (report) report->set(a.site, value);
         if (value > score) {
             score = value;
             first = a.site;
@@ -546,7 +570,7 @@ inline int fallback(const Desk& d, const Public& p, const Options& opt, Beam& be
             ext.cover = 0;
             ext.debt = -1.4f;
             beam.search(d, p, ext, pick);
-            if (pick.chosen >= 0) return d.t[pick.chosen].site;
+            if (pick.chosen >= 0) return beamChoice();
         }
     }
     if (load < 6 || m.revive) return first < 0 ? STOP : first;

@@ -19,12 +19,11 @@ final _motion = tileLibrary.lookupFunction<
         int)>('tile_hint_motion');
 final _stop = tileLibrary
     .lookupFunction<Void Function(), void Function()>('tile_hints_close');
-
 // No screenshot pixels here. Only the outlines, badges and labels are rasterized.
-Future<Uint8List> drawHints(Board b, int limit) async {
+Future<Uint8List> drawHints(Board b, int limit, {int skip = 0}) async {
   final recorder = ui.PictureRecorder();
   final size = ui.Size(b.width.toDouble(), b.height.toDouble());
-  PositionMarks(b, limit).paint(ui.Canvas(recorder), size);
+  PositionMarks(b, limit, skip: skip).paint(ui.Canvas(recorder), size);
   return _raster(recorder.endRecording(), b.width, b.height);
 }
 
@@ -54,8 +53,8 @@ typedef HintMotion = ({
 
 // Record text once. The strip has eight columns; its pixels are sent once
 // per new recommendation, not once per timer tick or unchanged capture.
-Future<HintMotion?> drawMotion(Board b, int limit) async {
-  final painter = PositionMarks(b, limit);
+Future<HintMotion?> drawMotion(Board b, int limit, {int skip = 0}) async {
+  final painter = PositionMarks(b, limit, skip: skip);
   final f = painter.focus;
   if (f == null) return null;
   final pad = f.unit * .31 + 2;
@@ -155,6 +154,9 @@ class GameHints {
     _started = false;
   }
 
+  Future<void> showRemaining(Board board, Board frame, int skip) =>
+      sync(board, frame, 1, skip: skip);
+
   // Most diagnostic frames have no playable cards. Keep the same foreground,
   // size and freshness checks as a normal hint, including cached renewals.
   Future<void> showFailure(Board frame, Diagnostic report,
@@ -189,8 +191,10 @@ class GameHints {
     _painted = result == 1 || _occluded ? key : null;
   }
 
-  Future<void> sync(Board board, Board frame, int limit) async {
-    if (!frame.valid ||
+  Future<void> sync(Board board, Board frame, int limit, {int skip = 0}) async {
+    if (skip < 0 ||
+        skip > 0 && skip >= board.numbered.length ||
+        !frame.valid && !(skip > 0 && frame.transientPickFrame) ||
         !board.valid ||
         frame.client == 0 ||
         frame.capturedAt == 0 ||
@@ -204,9 +208,13 @@ class GameHints {
       clear();
       return;
     }
-    final key = (board, limit);
+    final key = (board, limit, skip);
     final epoch = ++_epoch;
-    final bytes = _painted == key ? null : await draw(board, limit);
+    final bytes = _painted == key
+        ? null
+        : skip == 0
+            ? await draw(board, limit)
+            : await drawHints(board, limit, skip: skip);
     if (epoch != _epoch) return;
     _started = true;
     // An initially occluded bitmap is cached before its motion can start.
@@ -225,7 +233,9 @@ class GameHints {
       // The first, fully legible frame is already up. An optional animation
       // must never disable the static recommendation or revive an old board.
       try {
-        final strip = await _buildMotion(board, limit);
+        final strip = skip == 0
+            ? await _buildMotion(board, limit)
+            : await drawMotion(board, limit, skip: skip);
         if (epoch == _epoch && strip != null) _play(frame, strip);
       } catch (_) {
         // Keep the initial marker if readback is unavailable.

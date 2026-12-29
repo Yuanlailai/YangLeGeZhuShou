@@ -1041,6 +1041,68 @@ globalThis.advise=message=>{
     expect(scores(count: 5), [8, 10, -40, 6, 5, 4]);
   }, skip: skip);
 
+  test('a probe must allow a triple even with the best possible hidden deal',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+const review=globalThis.templatePick;
+globalThis.advise=message=>{
+    const {size=18,chain,pair,buried,undo,bias,shuffle,collected=0}=JSON.parse(message);
+    // Tile 5 exposes one unknown. The rest need both 6 and that unknown
+    // removed, unless the unknown alone can open the next layer.
+    const layout=Array.from({length:size},(_,i)=>[80*i,80,false,
+        i<6?[]:i===6?[4]:chain?[6]:[5,6]]);
+    const round=new TemplateRound(layout,80);
+    const s=new PlayHint({pitch:80,items:{shuffle}},{round}).session;
+    s.rules=collected?'gold':'ordinary';
+    const tile=(face,slot)=>({face,slot,x:slot*80,y:80,blind:false,reserve:false,parents:[]});
+    const cards=[1,pair?1:4,2,3,5,6].map(tile),tray=[];
+    while(tray.length<4){
+        s.observe({cards,tray});
+        s.commit({index:0,value:cards[0]});
+        tray.push(cards.shift().face);
+    }
+    if(buried)cards.push({...tile(1,7),parents:[1]});
+    // Force the review to prefer 6, even when only 5 can save the tray.
+    globalThis.templatePick=bias?()=>5:review;
+    if(undo)s.lastUndo=5;
+    s.collected=collected;
+    const scores=[];
+    const index=s.decide({cards,tray},scores);
+    return JSON.stringify({index,scores,mode:s.scoreMode,risk:s.check.risk,changed:s.check.changed});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    for (final size in [18, 45]) {
+      final dead = runtime.evaluate({'size': size});
+      expect(dead['index'], isNull);
+      expect(dead['scores'], [null, null]);
+      expect(dead['mode'], isNull);
+      expect(dead['risk'], contains('来不及三消'));
+      final live =
+          runtime.evaluate({'size': size, 'chain': true, 'bias': true});
+      expect(live['index'], 0);
+      expect(live['changed'], isTrue);
+      expect(live['mode'], 'probe');
+      expect((live['scores'] as List)[1], isNull);
+    }
+    final undo = runtime.evaluate({'chain': true, 'undo': true});
+    expect(undo['index'], isNull);
+    expect(undo['risk'], contains('撤回'));
+    expect(runtime.evaluate({'shuffle': true})['risk'], isNull);
+    // One reveal suffices with a pair, unless the only missing copy is
+    // already accounted for below both blockers. An extra triple restores it.
+    const pair = {'pair': true, 'size': 15};
+    expect(runtime.evaluate(pair)['index'], 0);
+    expect(runtime.evaluate({...pair, 'buried': true})['index'], isNull);
+    expect(runtime.evaluate({...pair, 'buried': true, 'size': 18})['index'], 0);
+    expect(runtime.evaluate({'size': 21, 'collected': 9})['index'], 0);
+  }, skip: skip);
+
   test('a failed template probe stops before filling the seventh slot', () {
     final runtime = PolicyRuntime({
       ...sources,
@@ -1205,6 +1267,12 @@ globalThis.advise=message=>{
     const state=()=>JSON.stringify([v,Array.from(memory.live),[...memory.slots],scores]);
     const before=state();
     compareExits(v,memory,result,scores);
+    if(result.changed){
+        const i=cards.findIndex(c=>c.id===result.action);
+        if(result.exitScores[0]!==0 ||
+           result.exitScores[i]!==Math.max(...result.exitScores.filter(Number.isFinite)))
+            throw Error('inconsistent exit comparison');
+    }
     return JSON.stringify({id:result.action,same:before===state()});
 };
 '''
@@ -1273,6 +1341,207 @@ globalThis.advise=msg=>{
       expect(runtime.evaluate({key: true}), {'action': 1});
     }
   });
+
+  test('only the last transfer gets an extra review at three slots', () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=message=>{
+    const {items,decline}=JSON.parse(message);
+    const slots=Array.from({length:45},(_,i)=>[80*(i%10),0,true,
+        Array.from({length:Math.floor(i/10)},(_,j)=>i%10+10*j)]);
+    const tile=i=>({slot:i,x:slots[i][0],y:0,face:i===10?1:i+1,parents:[],blind:true,reserve:false});
+    const cards=Array.from({length:10},(_,i)=>tile(i));
+    const view={pitch:80,cards,tray:[],items};
+    const s=new PlayHint(view,{round:new TemplateRound(slots,80)}).session;
+    s.rules='ordinary';
+    for(let i=0;i<3;i++){
+        s.observe(view);
+        s.commit({index:i,value:cards[i]});
+        view.tray.push(cards[i].face);
+        cards[i]=tile(i+10);
+    }
+    const calls=[];
+    globalThis.templatePick=(map,data)=>{
+        const state=new Int32Array(data);
+        calls.push(state[59]);
+        if(state[59]===0)return 3;
+        if(state[6]!==3 || state[4]!==2 || state[5]!==3)throw Error('lost first choice');
+        if(decline)return -1;
+        const result=native(map,data);
+        if(result<0 || !(state[64+result]&1024))throw Error('expected a selectable tile');
+        return result;
+    };
+    const pick=s.decide(view,[]);
+    return JSON.stringify({pick,calls});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    const items = {'move_out': true};
+    expect(runtime.evaluate({'items': items}), {
+      'pick': 4,
+      'calls': [0, 2],
+    });
+    expect(runtime.evaluate({'items': items, 'decline': true}), {
+      'pick': 3,
+      'calls': [0, 2],
+    });
+    expect(
+        runtime.evaluate({
+          'items': {...items, 'undo': true}
+        }),
+        {
+          'pick': 3,
+          'calls': [0],
+        });
+  }, skip: skip);
+
+  test('display keeps first scores and anchors review gains to the same maximum',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+globalThis.advise=message=>{
+    const {initial,review,choice,tray}=JSON.parse(message);
+    const slots=Array.from({length:24},(_,i)=>[i%4*80,80,false,i<4?[]:[i-4]]);
+    const cards=initial.map((_,slot)=>({
+        x:slot*80,y:80,face:slot+1,slot,parents:[],blind:false,reserve:false
+    }));
+    const view={pitch:80,cards,tray,items:{revive:!tray.length,shuffle:true}};
+    const hint=new PlayHint(view,{round:new TemplateRound(slots,80),update(){},verify(){}});
+    const s=hint.session;
+    s.rules='ordinary';
+    s.base.decide=(v,_,report)=>{
+        s.base.memory.sync(v);
+        report(v.cards.map(c=>initial[c.id-1]),'beam');
+        return 1;
+    };
+    let calls=0;
+    globalThis.templatePick=(_,buffer,output)=>{
+        const state=new Int32Array(buffer);
+        if(state[59]!==0 || state[6]!==0)throw Error('wrong reference');
+        const values=new Float32Array(output);
+        review.forEach((v,i)=>{if(v!=null) values[i]=v;});
+        calls++;
+        return choice;
+    };
+    function run(){
+        s.pending=null;
+        const result=hint.advise(view),scores=[];
+        const index=result.index;
+        cards.forEach((card,i)=>scores[card.slot]=result.scores[i]);
+        if(cards[index].slot!==choice)throw Error('display changed the move');
+        return scores;
+    }
+    const scores=run();
+    cards.reverse();
+    const cached=run();
+    return JSON.stringify({scores,cached,calls});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    List check(List initial, List review, int choice,
+        {List<int> tray = const []}) {
+      final r = runtime.evaluate({
+        'initial': initial,
+        'review': review,
+        'choice': choice,
+        'tray': tray,
+      });
+      expect(r['calls'], 1);
+      expect(r['cached'], r['scores']);
+      return r['scores'];
+    }
+
+    expect(check([100, 25, 90, 70], [0, 1.5, null, -2], 1),
+        [100, 101.5, 90, 98]);
+    expect(check([-2, -4, -6, -8], [0, null, -1, null], 0),
+        [-2, -4, -3, -8]);
+    // A tiny gain rounds to the same label as the original pick.
+    expect(check([100, 25, 90, 70], [0, .001, null, null], 1),
+        [100, 100.01, 90, 70]);
+    // A hard rule may select a different tile without emitting any scores.
+    expect(check([3, null, 2, 1], [], 1), [3, 3.01, 2, 1]);
+    expect(check([3, 1, 2, 1], [], 1), [3, 3.01, 2, 1]);
+    final forced = check([null, null, null, null], [], 1);
+    expect(forced[1], isA<num>());
+    expect(forced.whereType<num>(), hasLength(1));
+    // The only legal seventh pick is the unscored pair completion.
+    expect(check([3, null, 10, 70], [], 1, tray: [2, 2, 7, 8, 9, 10]),
+        forced);
+  }, skip: skip);
+
+  test('opening scores follow the native decision and survive reordered frames',
+      () {
+    final runtime = PolicyRuntime({
+      ...sources,
+      'entry.mjs': r'''
+import {PlayHint} from './screen_strategy.mjs';
+import {TemplateRound} from './screen_template.mjs';
+const native=globalThis.templatePick;
+globalThis.advise=()=>{
+    const slots=[];
+    for(let layer=0;layer<42;layer++)for(const y of [0,400]){
+        for(let x=(layer%2)*40;x<=160;x+=80){
+            const above=slots.flatMap(([u,v],j)=>v===y && Math.abs(u-x)<80?[j]:[]);
+            slots.push([x,y,false,above]);
+        }
+    }
+    const cards=[1,1,1,2,2,2].map((face,slot)=>({
+        x:slots[slot][0],y:slots[slot][1],face,slot,parents:[],blind:false,reserve:false
+    }));
+    const view={pitch:80,cards,tray:[],items:{revive:true}};
+    const s=new PlayHint(view,{round:new TemplateRound(slots,80)}).session;
+    s.rules='ordinary';
+    let calls=0,actual,choice;
+    globalThis.templatePick=(map,state,output)=>{
+        if(new Int32Array(state)[59]!==1)throw Error('expected paired opening');
+        calls++;
+        choice=native(map,state,output);
+        if(choice!==native(map,state))throw Error('scores changed the pick');
+        actual=new Float32Array(output).slice(0,6);
+        return choice;
+    };
+    // Select an initial move different from the opening strategy's pick.
+    let initial=0;
+    s.base.decide=(v,_,report)=>{
+        s.base.memory.sync(v);
+        report(v.cards.map(c=>c.id===initial+1?9000:-9000),'beam');
+        return initial+1;
+    };
+    function run(){
+        s.pending=null;
+        const scores=[];
+        const index=s.decide(view,scores,cards.map(c=>c.slot));
+        if(cards[index].slot!==choice)throw Error('wrong tile');
+        if(scores.some((v,i)=>v!==actual[i]))throw Error('mixed score scales');
+        return scores;
+    }
+    run();
+    initial=(choice+1)%6;
+    const scores=run();
+    cards.reverse();
+    const cached=run();
+    return JSON.stringify({scores,cached,calls,choice,initial});
+};
+'''
+    }, null);
+    addTearDown(runtime.close);
+    final r = runtime.evaluate({});
+    expect(r['calls'], 2);
+    expect(r['choice'], isNot(r['initial']));
+    expect(r['cached'], r['scores']);
+    final scores = (r['scores'] as List).cast<num>();
+    expect(scores, hasLength(6));
+    expect(scores, everyElement(lessThanOrEqualTo(scores[r['choice']])));
+  }, skip: skip);
 
   test('matched review is independent of local symbol numbers', () {
     final runtime = PolicyRuntime({
@@ -1902,10 +2171,11 @@ globalThis.advise=message=>{
     const free={id:12,face:6,ready:true,gold:0,parents:[]};
     const view={tray,items:{revive,shuffle:true,move_out:true},collected,cards:[bolt]};
     const memory={partial:true,slots:new Map(),shape:{work:[]},pressure:v=>v.cards.map(()=>1)};
-    const route=routeToBonus(view,memory,{need:1});
+    let scores;
+    const route=routeToBonus(view,memory,{need:1},values=>{scores=values;});
     const beam=beamSearch(view,[[0]],[1],{steps:1,clock:{take:0,miss:0}});
     const extra=prepareReward({...view,cards:[bolt,free]},memory,{},true);
-    return JSON.stringify({route,beam,extra});
+    return JSON.stringify({route,beam,extra,scores});
 };
 '''
     }, null);
@@ -1919,6 +2189,7 @@ globalThis.advise=message=>{
       runtime.evaluate({'tray': fullNext, 'collected': 8}),
     ]) {
       expect(denied['route'], isNull);
+      expect(denied['scores'], isNull);
       expect(denied['beam'], -1);
     }
     for (final allowed in [
@@ -1927,6 +2198,7 @@ globalThis.advise=message=>{
       check(matchNext)
     ]) {
       expect(allowed['route'], 11);
+      expect(allowed['scores'].single, isA<num>());
       expect(allowed['beam'], 0);
     }
     expect(check([1, 2, 3, 4, 5])['extra'], isNull);
@@ -2030,8 +2302,10 @@ globalThis.advise=message=>{
         {id:9,face:9,ready:false}
     ]};
     const q=rewardEstimate(v,memory);
+    let scores;
+    const chosen=prepareReward(v,memory,{},true,values=>{scores=values;});
     return JSON.stringify({
-        chosen:prepareReward(v,memory,{},true),
+        chosen,scores,
         main:q.faceValue(7,1,q.places[1]),
         side:q.faceValue(6,1,q.places[0]),
         unknown:q.faceValue(9),blind:q.faceValue(8)
@@ -2042,6 +2316,8 @@ globalThis.advise=message=>{
     addTearDown(runtime.close);
     final r = runtime.evaluate({});
     expect(r['chosen'], 2);
+    expect(r['scores'][1], greaterThan(r['scores'][0]));
+    expect((r['scores'] as List).skip(2), everyElement(isNull));
     expect(r['main'], greaterThan(0));
     expect(r['side'], lessThan(0));
     expect(r['unknown'], 0);

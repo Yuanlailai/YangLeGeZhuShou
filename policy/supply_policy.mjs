@@ -63,10 +63,11 @@ function scoreBeam(mem,v,paths,depth,opt,links,odds,values) {
     const prior=lastBeam.get(mem);
     if(prior?.key===key){
         for(let i=0;i<values.length;i++)values[i]=prior.scores[i];
+        if(opt.route)opt.route.push(...prior.route);
         return prior.chosen;
     }
     const chosen=beamSearch(v,paths,depth,{...opt,firstScores:values},links,odds);
-    lastBeam.set(mem,{key,chosen,scores:values.slice()});
+    lastBeam.set(mem,{key,chosen,scores:values.slice(),route:opt.route});
     return chosen;
 }
 
@@ -195,8 +196,11 @@ function choose(v,mem,opt,stock,reportScores) {
         const transfer=opt.transfer && v.active<=opt.transfer.at &&
             (items.revive || items.move_out) && (!opt.clock || v.collected<8);
         const beam=transfer ? {...opt,transferCost:opt.transfer.cost} : opt;
-        const chosen=scoreBeam(mem,v,paths,depth,beam,links,odds,values);
-        reportScores?.(values,'beam');
+        // Only the ordinary mapped search can supply a live multi-pick hint.
+        // Keep the prefix separate from the per-first-pick score ranking.
+        const prefix=opt.nativeBeam && reportScores ? [] : null;
+        const chosen=scoreBeam(mem,v,paths,depth,prefix?{...beam,route:prefix}:beam,links,odds,values);
+        reportScores?.(values,'beam',prefix);
         if(chosen>=0 && prevent) deferred=cards[chosen].id;
         else if(chosen>=0) {
             // A sixth unpaired pick shuts off every ordinary continuation except
@@ -357,7 +361,7 @@ export class SupplyPolicy {
         if(opt.dry && !view.items.revive && !view.items.move_out && !view.items.shuffle)
             opt={...opt,...opt.dry};
         const action=choose(view,projected??this.memory,opt,this.stock,reportScores);
-        if(opt.escape) return escapePick(view,this.memory,this.stock,action,opt);
+        if(opt.escape) return escapePick(view,this.memory,this.stock,action,opt,reportScores);
         return action;
     }
     record(view,action) {

@@ -82,6 +82,8 @@ class Board {
   final int unlinkedCount;
   final List<Map<String, dynamic>> observed;
   Map<String, dynamic> advice = {};
+  List<int> _numbered = const [];
+  List<int> get numbered => _numbered;
   int? _pick;
   int? _validPick(Object? index) =>
       index is int && index >= 0 && index < tiles.length ? index : null;
@@ -93,11 +95,54 @@ class Board {
             result['item'] != null
         ? null
         : _validPick(result['index']);
+    _numbered = _checkedPicks(result);
     final scores = result['scores'] as List?;
     for (int i = 0; i < tiles.length; i++) {
       final v = scores != null && i < scores.length ? scores[i] : null;
       tiles[i].score = v is num && v.isFinite ? v : null;
     }
+    // An older policy can return initial scores alongside a different final
+    // action. Keep the action, but never label it with a conflicting scale.
+    final top = best?.score;
+    if (top == null ||
+        tiles.any((t) => (t.score ?? double.negativeInfinity) > top)) {
+      for (final tile in tiles) {
+        tile.score = null;
+      }
+    }
+  }
+
+  // These indices are on the current screenshot, independent of the score
+  // ranking. Reject the entire group if any position cannot be displayed.
+  List<int> _checkedPicks(Map<String, dynamic> result) {
+    final picks = result['multiPick'];
+    if (_pick == null ||
+        picks is! List ||
+        picks.length < 2 ||
+        picks.length > 6 ||
+        picks.first != _pick ||
+        result['profile'] != 'ordinary' ||
+        result['complete'] != true ||
+        result['risk'] != null ||
+        result['awaitingMove'] == true ||
+        result['scoreMode'] != 'beam') return const [];
+    final indices = <int>[];
+    for (final value in picks) {
+      final i = _validPick(value);
+      if (i == null || indices.contains(i) || i >= observed.length)
+        return const [];
+      final c = observed[i];
+      if (c['blind'] == true ||
+          c['reserve'] == true ||
+          c['marked'] == true ||
+          c['gold'] != null ||
+          (c['parents'] as List?)?.isEmpty != true ||
+          c['x'] != tiles[i].x ||
+          c['y'] != tiles[i].y ||
+          c['face'] != tiles[i].face) return const [];
+      indices.add(i);
+    }
+    return List.unmodifiable(indices);
   }
 
   final List<int> hand;
@@ -106,6 +151,11 @@ class Board {
   final List<Tile> tiles;
   final String error;
   bool get valid => error.isEmpty && tiles.isNotEmpty;
+  // A moving tile may cover the slot rim, a face, or the tray itself.
+  // Only the display may use these frames after checking the tile pixels.
+  bool get transientPickFrame =>
+      !offBoard &&
+      const {'motion', 'slot', 'unknown', 'board', 'tray'}.contains(error);
   // Use offsets in tile widths, not window pixels or the user's artwork.
   // The tutorial can have separated columns or short, touching rows.
   bool introductory({bool alreadyWaiting = false}) {
@@ -173,6 +223,58 @@ class Board {
   }
 
   Tile? get best => _pick == null ? null : tiles[_pick!];
+
+  // Display only. The planner will independently verify a settled frame.
+  // A different removal, tray, window or scale retires the entire overlay.
+  int pickedPrefix(Board prior, {bool allowFalling = false}) {
+    if (prior.numbered.isEmpty ||
+        window != prior.window ||
+        selectedPid != prior.selectedPid ||
+        width != prior.width ||
+        height != prior.height ||
+        left != prior.left ||
+        playWidth != prior.playWidth ||
+        (trayY - prior.trayY).abs() > (prior.pitch * .055).clamp(2, 5) ||
+        (pitch - prior.pitch).abs() > 1 ||
+        buttons.length != prior.buttons.length) return 0;
+    // While a tile is in flight a control may briefly be unreadable (-1).
+    // Undo can light up after the first pick. As in the session tracker, a
+    // button going from lit to dim is evidence that a tool was spent.
+    for (int i = 0; i < buttons.length; i++) {
+      if (buttons[i] != prior.buttons[i] &&
+          (!allowFalling || prior.buttons[i] == 1 && buttons[i] == 0)) return 0;
+    }
+    final diff = changesFrom(prior);
+    if (diff == null ||
+        diff.gone.isEmpty ||
+        diff.gone.length >= prior.numbered.length) return 0;
+    final expected = [...prior.hand];
+    // A tile can leave the board before the tray finishes sliding. In this
+    // short interval the tray must still match some prefix of the same run.
+    bool matches() => expected.join(',') == diff.hand.join(',');
+    bool falling = false;
+    for (final i in prior.numbered.take(diff.gone.length)) {
+      final tile = prior.tiles[i];
+      if (!diff.gone.contains(tile)) return 0;
+      if (allowFalling && matches()) falling = true;
+      final at = expected.indexOf(tile.face);
+      if (at < 0) {
+        expected.add(tile.face);
+      } else if (at == expected.lastIndexOf(tile.face)) {
+        expected.insert(at, tile.face);
+      } else {
+        expected.removeWhere((f) => f == tile.face);
+      }
+    }
+    return matches() || falling ? diff.gone.length : 0;
+  }
+
+  String scoreLabel(int index, {bool compact = false}) {
+    if (index == _pick && advice['scoreMode'] == 'probe') return '试探';
+    final value = tiles[index].score;
+    if (value == null || compact) return '首选';
+    return value.toStringAsFixed(2);
+  }
 
   // Slow down only when the tray change could have come from a stack.
   // Face IDs are local to each scan, including when a triple disappears.

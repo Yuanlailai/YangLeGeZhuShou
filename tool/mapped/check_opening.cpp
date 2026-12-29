@@ -260,6 +260,64 @@ void encoderFallback() {
     check(symbols->encode(good, input), "supported again after fallback");
 }
 
+void beamCandidates() {
+    auto beam = std::make_unique<Beam>();
+    Public p{};
+    p.lastUndo = -1;
+    for (int f : {1, 1, 2, 3, 4}) p.tray.push(f);
+    Desk d{};
+    d.one = (1u << 2) | (1u << 3) | (1u << 4);
+    d.two = 1u << 1;
+    auto add = [&](int f, bool leaf, bool stored = false) {
+        const int i = d.n++;
+        auto& t = d.t[i];
+        t.site = i;
+        t.f = f;
+        t.bit = 1u << f;
+        t.leaf = leaf;
+        t.stored = stored;
+        t.ready = true;
+        d.top.add(i);
+        d.solo |= t.bit;
+        if (++d.free[f] == 2) d.duo |= t.bit;
+        ++d.r;
+    };
+    add(1, true);
+    add(1, true);
+    add(1, true, true);
+    add(2, true);
+    add(2, true);
+    add(3, true);
+    add(5, true);
+    add(6, false);
+    Options opt{};
+    opt.steps = 1;
+    Pick pick;
+    auto visited = [&](int j) { return pick.best[j] > -1e19f; };
+    beam->search(d, p, opt, pick);
+    check(visited(0) && !visited(1) && visited(2), "separate reserve and board copies");
+    check(visited(3) && !visited(4) && !visited(5), "single requires two free copies");
+    check(!visited(6) && visited(7), "unmatched leaf and advancing tile");
+    p.lastUndo = 0;
+    opt.forced = 6;
+    beam->search<true>(d, p, opt, pick);
+    check(pick.chosen == 6 && !visited(1), "explicit first pick can evaluate a leaf");
+    p.tray.push(7);
+    d.one |= 1u << 7;
+    opt.transfer = true;
+    beam->search<true>(d, p, opt, pick);
+    check(pick.chosen == -1, "forced miss still respects the last slot");
+    opt.forced = -1;
+    beam->search(d, p, opt, pick);
+    check(!visited(0) && visited(1) && !visited(3) && !visited(7), "undo and mandatory clear");
+    p.items.revive = true;
+    beam->search(d, p, opt, pick);
+    check(visited(3) && visited(7), "transfer with a revive");
+    opt.transfer = false;
+    beam->search(d, p, opt, pick);
+    check(!visited(3) && !visited(7), "no virtual slot without a transfer");
+}
+
 void pressureCheck() {
     using interlocked::Search;
     auto e = std::make_unique<Engine>();
@@ -304,6 +362,30 @@ void pressureCheck() {
     p.undo = -1;
     check(!Search::applies(p, true) && !Solver::legalItem(p, UNDO, true), "undo unavailable");
 
+    p.items = {false, true, false, false};
+    for (int mode : {Ordinary, Color, Lightning}) {
+        p.mode = mode;
+        for (int active : {18, 21, 90, 165, 168}) {
+            p.active = active;
+            for (int n : {2, 3, 4, 5, 6, 7}) {
+                p.tray.n = n;
+                check(Search::lastMoveApplies(p) ==
+                          (mode == Ordinary && active >= 21 && active <= 165 && n >= 3 && n <= 6),
+                      "last transfer boundaries");
+            }
+        }
+    }
+    auto extra = jam(e->layout, 3, 0, 2);
+    extra[59] = 2;
+    for (int items : {0, 1, 3, 4, 6, 8, 10}) {
+        auto other = extra;
+        other[4] = items;
+        check(advise(other) == -1 && !e->pressure, "only the transfer may remain");
+    }
+    auto earlyMove = extra;
+    earlyMove[6] = MOVE;
+    check(advise(earlyMove) == -1 && !e->pressure, "three slots only compare tiles");
+
     for (int held : {4, 5, 6}) {
         m = jam(e->layout, held, 0, 15);
         auto ordinary = m;
@@ -330,6 +412,13 @@ void pressureCheck() {
         noTools[59] = 0;
         check(without == advise(noTools), "no tools fallback");
     }
+    auto late = view(e->layout, 81, 3, 0);
+    late[4] = 2;
+    late[59] = 2;
+    auto last = std::make_unique<Engine>();
+    const int choice = last->recommend(normal.data(), normal.size(), late.data(), late.size());
+    check(last->pressure && choice != MOVE, "last transfer compares below 96 cards");
+    check(choice == advise(late), "last transfer independent of previous review");
     // Above 93 remaining cards we also compare two or three tile choices.
     // At 93 and below an uncrowded tray returns to the standard adviser.
     for (int active : {21, 90, 93, 96, 132, 165}) {
@@ -369,6 +458,7 @@ int main() {
     checkVisibleRoutes();
     cacheIdentity();
     encoderFallback();
+    beamCandidates();
     pressureCheck();
     auto engine = std::make_unique<Engine>();
     auto map = geometry();
@@ -417,6 +507,15 @@ int main() {
             auto before = state;
             int a = recommend(state);
             check(a >= 0 && a < g.n && (state[Engine::header + a] & 1024), "unplayable opening");
+            ReviewScores scores;
+            check(a == engine->recommend(map.data(), map.size(), state.data(), state.size(), &scores),
+                  "requesting scores changed opening");
+            check(std::isfinite(scores.values[a]), "missing opening score");
+            for (int i = 0; i < R; ++i) {
+                if (std::isnan(scores.values[i])) continue;
+                check((state[Engine::header + i] & 1024) && scores.values[i] <= scores.values[a],
+                      "opening score exposed a blocked or higher alternative");
+            }
             check(state == before && a == recommend(state), "repeated view");
             check(sideways->recommend(rotated.data(), rotated.size(), state.data(), state.size()) == a,
                   "rotated decision");
@@ -438,7 +537,9 @@ int main() {
             check(recommend(state) == -1, "invalid undo target");
             state = before;
             state[5] = 7;
-            check(recommend(state) == -1, "full tray");
+            check(engine->recommend(map.data(), map.size(), state.data(), state.size(), &scores) == -1,
+                  "full tray");
+            for (float v : scores.values) check(std::isnan(v), "stale opening score");
         }
     }
     check(changed, "opening flag must affect a decision");

@@ -193,6 +193,38 @@ function insert(tray,face){
     return hand;
 }
 const same=(a,b)=>a.length===b.length && a.every((x,i)=>x===b[i]);
+
+// A live route never supplies evidence for a move. checkGap still has to
+// identify the removed tiles and tray from the two real observations.
+export function visiblePicks(game,result){
+    const s=game.session,frame=game.frame;
+    if(!game.matched || !s.mappedOrdinary || !s.prefix?.length || !frame ||
+       result.scoreMode!=='beam' || result.index==null || result.item || result.risk ||
+       result.outOfSync || result.awaitingMove || result.issue || game.paid ||
+       s.world?.colors.known.size || game.history?.pendingReveal!=null ||
+       s.observation.v.active<=18)return null;
+    const {cards,tray}=frame.view;
+    if(cards.some(c=>c.marked || c.gold!=null || c.face<1 || c.face>16 || c.stack?.bolts?.length) ||
+       tray.includes(17))return null;
+    // Leave the three stationary board tiles required for gap verification.
+    const limit=Math.min(6,cards.filter(c=>!c.reserve && !c.parents.length).length-3);
+    const picks=[];
+    let hand=tray,keep=0;
+    for(const i of s.prefix){
+        if(picks.length>=limit)break;
+        const j=s.observation.index[i],c=cards[j],source=frame.index[j];
+        if(!c || c.blind || c.reserve || c.parents.length || !Number.isInteger(source) ||
+           picks.includes(source) || (!picks.length && source!==result.index))break;
+        const next=insert(hand,c.face);
+        if(next.length>=7)break;
+        picks.push(source);
+        // Continue through ordinary clears, but do not end on a crowded
+        // tray unless the last pick itself completed a triple.
+        if(next.length<hand.length || next.length<=4)keep=picks.length;
+        hand=next;
+    }
+    return keep>=2?picks.slice(0,keep):null;
+}
 // Reconcile a set of previously visible picks, independently of the offered
 // route. The two screenshots identify the removed sites, not their order.
 // A legal tray ordering is a witness only. Do not synthesize skipped views.
@@ -280,14 +312,19 @@ export function checkGap(game,input,extended=false) {
         if(near.length>1)return null;
         if(near.length){
             const [t]=near;
-            // A same-site replacement, recolour or lost stack edge needs
-            // more evidence than the endpoints of an arbitrary gap.
-            if(!!c.blind!==!!t.blind)return null;
+            // The previous view uses the map's stack flag; the new scan is
+            // still raw. A two-tile stack may have no measurable stripes.
+            // Only reconcile an unchanged mapped top with no edge evidence
+            // on either side. The full projection below still has to agree.
+            if(!!c.blind!==!!t.blind && !(game.matched && s.mappedOrdinary &&
+               c.blind && !c.reserve && game.round.slots[c.slot]?.[2] &&
+               t.face===c.face && dist(t,c)<=.035 &&
+               !c.rim && !c.stack && !t.rim && !t.stack))return null;
             remaining.delete(t);
             if(t.face===c.face){
                 if(extended && c.blind && (dist(t,c)>.035 ||
                    c.stack?.remaining!==t.stack?.remaining || c.rim?.count!==t.rim?.count))return null;
-                if(!t.reserve && (!extended || !t.blind && dist(t,c)<.04))anchors++;
+                if(!t.reserve && (!extended || !c.blind && dist(t,c)<.04))anchors++;
                 continue;
             }
             if(!extended || c.blind || c.reserve || dist(t,c)>=.04)return null;

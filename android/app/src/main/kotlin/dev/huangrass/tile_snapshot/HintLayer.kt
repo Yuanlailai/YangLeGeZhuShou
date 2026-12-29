@@ -61,8 +61,37 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         Rect(it.left * screenW / w, it.top * screenH / h,
             it.right * screenW / w, it.bottom * screenH / h)
     }
+    private val stepCount = (data["stepCount"] as? Int)?.takeIf {
+        it in 2..minOf(6, marks.size) && diagnostic == null
+    } ?: 0
+    private val numbered = marks.take(stepCount)
+    private var skipped = 0
+    private val pickMotion = if (stepCount > 0)
+        PickMotion(w, h, stepCount).apply {
+            // The tray is the final watch area. It will be verified on the clean scan.
+            for (area in watch.dropLast(1)) {
+                val x = area.centerX()
+                val y = area.centerY()
+                val i = marks.indexOfFirst { it.x == x.toFloat() && it.y == y.toFloat() }
+                add(x, y, (area.width() / .86f).toInt(), if (i in 0 until stepCount) i + 1 else 0,
+                    i >= 0 && marks[i].label.isNotEmpty())
+            }
+        } else null
+
+    fun keepNumbers(old: IntArray, next: IntArray, expire: () -> Unit): Boolean {
+        val count = pickMotion?.prefix(old, next) ?: return false
+        if (count == 0 || count < skipped) return false
+        if (count > skipped) {
+            skipped = count
+            invalidate()
+            // A quiet display may never send another projection buffer.
+            postDelayed({ if (skipped == count && isAttachedToWindow) expire() }, 800L)
+        }
+        return true
+    }
     private val origin = IntArray(2)
     private val rect = RectF()
+    private val corner = Path()
     private val rotation = Matrix()
     private val arrow = Path().apply {
         moveTo(0f,0f)
@@ -76,7 +105,8 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         val amber = Color.rgb(255,182,0)
         val yellow = Color.rgb(255,232,50)
         val highlight = Color.rgb(255,255,241)
-        SweepGradient(it.x, it.y,
+        // Translate the sweep to the live focus on each draw.
+        SweepGradient(0f, 0f,
             intArrayOf(orange, amber, yellow, highlight, highlight, orange,
                 amber, yellow, highlight, highlight, orange),
             floatArrayOf(0f,.19f,.315f,.412f,.476f,.5f,.69f,.815f,.912f,.976f,1f))
@@ -120,6 +150,7 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         }
         if (watch.isNotEmpty() && watch.none { it.contains(x, y) }) return true
         if (tip.isNotEmpty() && abs(y - tipY) < w * .05f) return true
+        if (numbered.any { PickMotion.badge(x - it.x, y - it.y, it.size) }) return true
         return marks.any {
             if (it.kind == "tool") {
                 // Sample the button interior to catch dimming. The stroke and
@@ -132,9 +163,10 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
             val edge = maxOf(abs(dx), abs(dy))
             // Ignore the entire swept area, not just the instantaneous tip.
             // The centre and the nearby cards must still detect real moves.
-            val corner = it.kind == "first" && edge < .81f &&
+            val corner = stepCount == 0 && it.kind == "first" && edge < .81f &&
                 minOf(abs(dx), abs(dy)) > .34f && abs(abs(dx) - abs(dy)) < .31f
-            corner || edge < .63f && (edge > .32f || dy > .05f)
+            val interior = if (stepCount > 0) .36f else .32f
+            corner || edge < .63f && (edge > interior || it.label.isNotEmpty() && dy > .05f)
         }
     }
 
@@ -144,16 +176,45 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         canvas.scale(screenW.toFloat() / w, screenH.toFloat() / h)
         for (i in marks.indices.reversed()) {
             val m = marks[i]
-            if (m.kind == "tool") continue
-            val first = m.kind == "first"
+            if (m.kind == "tool" || i < skipped) continue
+            val first = if (stepCount > 0) i == skipped else m.kind == "first"
             val d = m.size
-            label(canvas, m.x, m.y + d * (if (first) .265f else .32f), m.label,
+            if (i < stepCount) {
+                val next = i == skipped + 1
+                val large = first || next
+                if (next) {
+                    val r = d * .47f
+                    rect.set(m.x - r, m.y - r, m.x + r, m.y + r)
+                    paint.style = Paint.Style.STROKE
+                    paint.color = dark
+                    paint.strokeWidth = d * .099f
+                    canvas.drawRoundRect(rect, d * .14f, d * .14f, paint)
+                    paint.color = Color.rgb(83, 238, 255)
+                    paint.strokeWidth = d * .053f
+                    canvas.drawRoundRect(rect, d * .14f, d * .14f, paint)
+                }
+                val y = m.y - (if (large) .205f else .245f) * d
+                paint.style = Paint.Style.FILL
+                paint.color = dark
+                canvas.drawCircle(m.x, y, (if (large) .223f else .177f) * d, paint)
+                paint.color = when {
+                    first -> gold
+                    next -> Color.rgb(0, 102, 188)
+                    else -> Color.rgb(34, 87, 162)
+                }
+                canvas.drawCircle(m.x, y, (if (large) .194f else .15f) * d, paint)
+                paint.textSize = d * (if (large) .328f else .245f)
+                paint.color = if (first) dark else Color.WHITE
+                canvas.drawText((i + 1).toString(), m.x, y - (paint.ascent() + paint.descent()) / 2, paint)
+            }
+            if (skipped == 0 && m.label.isNotEmpty()) label(canvas, m.x, m.y + d * (if (first) .265f else .32f), m.label,
                 d * (if (first) .25f else .23f), d * (if (first) .73f else .92f),
                 if (first) gold else dark, if (first) dark else Color.WHITE)
         }
-        if (focus != null && sweep != null) {
+        val current = numbered.getOrNull(skipped) ?: focus
+        if (current != null && sweep != null) {
             val phase = ((SystemClock.uptimeMillis() - startTime) % 1920L) / 1920f
-            paintFocus(canvas, focus, sweep, phase)
+            paintFocus(canvas, current, sweep, phase)
             if (isAttachedToWindow) postInvalidateDelayed(32L)
         }
         if (tip.isNotEmpty()) label(canvas, w / 2f, tipY, tip, w * .038f, w * .93f, dark, gold)
@@ -196,18 +257,40 @@ internal class HintLayer(context: Context, private val w: Int, private val h: In
         val rx = m.width / 2
         val ry = m.height / 2
         rect.set(m.x - rx, m.y - ry, m.x + rx, m.y + ry)
-        val stroke = (d * .083f).coerceIn(3f, 15f)
+        val stroke = (d * (if (stepCount > 0) .063f else .083f)).coerceIn(3f, 15f)
         paint.style = Paint.Style.STROKE
         paint.strokeJoin = Paint.Join.ROUND
         paint.color = dark
         paint.strokeWidth = stroke * 1.78f
         c.drawRoundRect(rect, d * .14f, d * .14f, paint)
-        rotation.setRotate(phase * 360f, m.x, m.y)
+        rotation.setRotate(phase * 360f)
+        rotation.postTranslate(m.x, m.y)
         gradient.setLocalMatrix(rotation)
         paint.shader = gradient
         paint.strokeWidth = stroke
         c.drawRoundRect(rect, d * .14f, d * .14f, paint)
         paint.shader = null
+        if (stepCount > 0) {
+            val r = .50f + .011f * (1f - cos(phase * 4 * PI).toFloat())
+            corner.rewind()
+            corner.moveTo(-r, -r + .14f)
+            corner.lineTo(-r, -r)
+            corner.lineTo(-r + .14f, -r)
+            c.save()
+            c.translate(m.x, m.y)
+            c.scale(d, d)
+            repeat(4) {
+                paint.color = dark
+                paint.strokeWidth = .095f
+                c.drawPath(corner, paint)
+                paint.color = gold
+                paint.strokeWidth = .048f
+                c.drawPath(corner, paint)
+                c.rotate(90f)
+            }
+            c.restore()
+            return
+        }
         val distance = .59f + .048f * (1f - cos(phase * 4 * PI).toFloat())
         c.save()
         c.translate(m.x, m.y)

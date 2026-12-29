@@ -65,13 +65,21 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
       } else if (info['risk'] is String) {
         tip = info['risk'];
       }
-      final list = b.ranked(limit);
-      final firstLabel = info['scoreMode'] == 'probe' ? '试探' : '首选';
-      for (int i = 0; i < list.length; i++) {
-        final tile = b.tiles[list[i]];
-        final label = i == 0 ? firstLabel : tile.score!.toStringAsFixed(1);
-        marks.add(
-            [tile.x, tile.y, tile.size, label, i == 0 ? 'first' : 'score']);
+      final ranked = b.ranked(limit);
+      final steps = b.numbered;
+      // The first stepCount entries are always in click order. Additional
+      // score labels never change the numbers or hide a later pick.
+      for (final i in {...steps, ...ranked}) {
+        final tile = b.tiles[i];
+        final showScore = steps.isEmpty || (limit != 1 && ranked.contains(i));
+        final label = showScore ? b.scoreLabel(i, compact: limit == 1) : '';
+        marks.add([
+          tile.x,
+          tile.y,
+          tile.size,
+          label,
+          marks.isEmpty ? 'first' : 'score'
+        ]);
       }
       if (marks.isEmpty && tip.isEmpty) tip = '暂无安全选择，请检查底槽';
     }
@@ -90,6 +98,7 @@ Map<String, dynamic> mobileHints(Board b, int limit) {
         info['scoreMode'] != 'revive' &&
         tip.isEmpty)
       'tapStep': info['verifiedSteps'],
+    if (b.numbered.isNotEmpty) 'stepCount': b.numbered.length,
     'tip': tip,
     'y': b.trayY - b.playWidth * .072,
   };

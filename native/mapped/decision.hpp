@@ -298,7 +298,7 @@ struct Comparison {
         if (j < max) entries[j] = Rival{site, gain, chain};
         count = std::min(count + 1, max);
     }
-    int compare(const Public& p, int incumbent, Limits cfg) {
+    int compare(const Public& p, int incumbent, Limits cfg, ReviewScores* report = nullptr) {
         if (!count) return incumbent;
         Inventory inventory;
         if (!inventory.fit(p, true)) return incumbent;
@@ -315,7 +315,10 @@ struct Comparison {
             // The two sides and all rivals share a playing style per draw.
             profile = i % 4;
             World root{};
-            if (!root.make(p, random, inventory, pattern)) return incumbent;
+            if (!root.make(p, random, inventory, pattern)) {
+                if (report) report->clear();
+                return incumbent;
+            }
             bool more = false;
             Horizon forecast{};
             for (int k = 0; k < count; k++) {
@@ -331,6 +334,12 @@ struct Comparison {
                     estimate += r.chain;
                     float error = std::sqrt(float(std::max(.05, r.squares - r.sum * r.sum / i))) / i;
                     if (i == cfg.samples || expanded >= 1960 || estimate - 1.95f * error > cfg.margin) {
+                        // The comparator requires an improvement over the switching
+                        // margin. Report net gains in points relative to staying put.
+                        if (report) {
+                            report->set(incumbent, 0);
+                            report->set(r.action, 100 * (estimate - cfg.margin));
+                        }
                         if (estimate > top) {
                             top = estimate;
                             action = r.action;
@@ -360,7 +369,7 @@ struct Solver {
 
     // No guaranteed triple fits before a full tray. Check the option of
     // moving or returning tiles before using the last shuffle.
-    int items(const Public& p, int original) {
+    int items(const Public& p, int original, ReviewScores* report = nullptr) {
         const auto& h = p.tray;
         if (p.active > 195 || p.items.revive || !p.items.shuffle || h.n < 4 || h.n >= 7) return original;
         if (original >= 0 && (h.n == 6 || h.count[p.face[original]] == 2)) return original;
@@ -402,10 +411,12 @@ struct Solver {
             }
             if (pick >= 0) check.add(pick, 0, 2);
         }
-        return check.compare(p, original, Limits::forItems(p, original));
+        // Only an item proposal can be replaced by a tile here. When a
+        // tile survives an item check it still has its own review below.
+        return check.compare(p, original, Limits::forItems(p, original), original < 0 ? report : nullptr);
     }
 
-    int decide(const Public& p, int incumbent) {
+    int decide(const Public& p, int incumbent, ReviewScores* report = nullptr) {
         if (p.active < 18 || p.active > 285 || (p.mode != Ordinary && p.active > 213) || p.tray.n >= 7)
             return incumbent;
         if (p.early()) {
@@ -415,7 +426,7 @@ struct Solver {
                 (p.collected == 9 && p.expiry() < 5))
                 return incumbent;
         } else {
-            const int next = items(p, incumbent);
+            const int next = items(p, incumbent, report);
             if (next != incumbent) return next;
         }
         if (incumbent < 0) return incumbent;
@@ -462,7 +473,7 @@ struct Solver {
             if (gain > cfg.minimum)
                 check.add(shortlist.planner.d.t[j].site, gain, cfg.rivals, chainsByPick[k]);
         }
-        return check.compare(p, incumbent, cfg);
+        return check.compare(p, incumbent, cfg, report);
     }
 };
 } // namespace tiles::mapped

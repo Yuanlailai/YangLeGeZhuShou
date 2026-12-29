@@ -1,6 +1,99 @@
 import 'dart:typed_data';
 import 'round.dart';
 
+/// A display-only Windows sequence. Capture times share the same monotonic
+/// clock as the native overlay. Only a newly consumed step resets the pause.
+class PickRun {
+  PickRun(this.origin);
+  final ScanResult origin;
+  int skipped = 0;
+  int _confirmed = 0;
+  int _lastPick = 0;
+  bool refreshDue = false;
+  int? _uncertainSince;
+
+  bool follow(ScanResult sample) {
+    refreshDue = false;
+    final b = sample.board, old = origin.board;
+    if (old.numbered.isEmpty ||
+        b.window != old.window ||
+        b.selectedPid != old.selectedPid ||
+        b.width != old.width ||
+        b.height != old.height ||
+        b.left != old.left ||
+        b.playWidth != old.playWidth ||
+        b.offBoard ||
+        b.capturedAt < old.capturedAt ||
+        b.capturedAt < _lastPick ||
+        b.capturedAt == 0) return false;
+
+    // A readable position always wins, including a wrong pick or a spent tool.
+    // During flight the tray and unrelated faces can disappear for several
+    // captures. Check only the numbered sites still needed by the overlay.
+    int count;
+    if (b.valid) {
+      if (b.theme != old.theme) return false;
+      count = b.pickedPrefix(old, allowFalling: true);
+      if (count == 0 || count < _confirmed) return false;
+      // A flying tile can pass directly over the next target. A settled
+      // count may correct a visual estimate, never a confirmed removal.
+      _confirmed = count;
+    } else {
+      if (!b.transientPickFrame) return false;
+      count = _movingPrefix(sample);
+      if (count < 0 || count >= old.numbered.length) return false;
+      if (count == 0) {
+        // The first face hasn't moved yet, or motion crosses a later badge.
+        // Don't advance on ambiguous evidence or restart the pause timer.
+        _uncertainSince ??= b.capturedAt;
+        return b.capturedAt - _uncertainSince! < 320 &&
+            (skipped == 0 || b.capturedAt - _lastPick < 800);
+      }
+    }
+    _uncertainSince = null;
+    if (count > skipped) _lastPick = b.capturedAt;
+    skipped = count;
+    final elapsed = b.capturedAt - _lastPick;
+    refreshDue = b.valid && elapsed >= 800;
+    return elapsed < 800;
+  }
+
+  // PrintWindow excludes our outlines. Compare the face interior to the
+  // accepted screenshot, ignoring already consumed cells and anything newly
+  // exposed under them. A change beyond an intact target is not a prefix.
+  int _movingPrefix(ScanResult sample) {
+    final old = origin.board;
+    final before = origin.pixels, after = sample.pixels;
+    if (before == null ||
+        after == null ||
+        before.length != after.length ||
+        before.length != old.width * old.height * 4) return -1;
+    int count = skipped;
+    for (int i = skipped; i < old.numbered.length; i++) {
+      final tile = old.tiles[old.numbered[i]];
+      final step = (tile.size * .10).round();
+      int changed = 0;
+      for (int dy = -3; dy <= 3; dy++) {
+        for (int dx = -3; dx <= 3; dx++) {
+          final x = tile.x + dx * step, y = tile.y + dy * step;
+          if (x < 0 || y < 0 || x >= old.width || y >= old.height) return -1;
+          final p = (y * old.width + x) * 4;
+          for (int c = p; c < p + 3; c++) {
+            if ((before[c] - after[c]).abs() > 32) {
+              changed++;
+              break;
+            }
+          }
+        }
+      }
+      if (changed < 5) continue;
+      if (i != count) return 0;
+      count++;
+    }
+    return count;
+  }
+}
+
 /// Normal moves need two matching reads. To report a problem, also require
 /// four visually quiet reads (three 360 ms intervals) of the same position.
 class FrameStability {
